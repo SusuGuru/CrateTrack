@@ -1,0 +1,20 @@
+{
+  "name": "cratetrack",
+  "private": true,
+  "workspaces": ["apps/*"],
+  "engines": { "node": ">=22.12" },
+  "scripts": {
+    "prisma:generate": "prisma generate --schema apps/api/prisma/schema.prisma",
+    "db:migrate": "prisma migrate deploy --schema apps/api/prisma/schema.prisma",
+    "check": "npm run check --workspaces",
+    "build": "npm run build --workspaces",
+    "local": "node scripts/local.mjs",
+    "test": "node --test tests/integration.test.mjs",
+    "test:browser": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.57.0",
+    "prisma": "6.19.3",
+    "typescript": "~5.9.3"
+  }
+}

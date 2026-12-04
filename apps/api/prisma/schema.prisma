@@ -1,0 +1,227 @@
+generator client {
+  provider   = "prisma-client-js"
+  engineType = "client"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  ADMIN
+  OPERATIONS
+  ORIGIN
+  RECEIVER
+  DRIVER
+  AUDITOR
+}
+
+enum ShipmentState {
+  DRAFT
+  DISPATCHED
+  PARTIALLY_RECEIVED
+  RECEIVED
+  RECONCILED
+}
+
+enum CaseKind {
+  MISSING
+  UNEXPECTED
+  DAMAGED
+  DISPUTED
+  DRIVER_SUBSTITUTION
+}
+
+model Organization {
+  id        String     @id @default(uuid())
+  name      String
+  locations Location[]
+  users     User[]
+}
+
+model Location {
+  id             String @id @default(uuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  name           String
+  kind           String
+  grants         Grant[]
+  crates         Crate[]
+  outgoing       Shipment[] @relation("Origin")
+  incoming       Shipment[] @relation("Destination")
+  @@unique([organizationId, id])
+  @@unique([organizationId, name])
+}
+
+model User {
+  id             String @id @default(uuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  email          String @unique
+  displayName    String
+  passwordHash   String
+  active         Boolean @default(true)
+  grants         Grant[]
+  sessions       Session[]
+  driven         Shipment[]
+  custody        Crate[]
+  @@unique([organizationId, id])
+}
+
+model Grant {
+  id             String @id @default(uuid())
+  organizationId String
+  userId         String
+  user           User @relation(fields: [organizationId, userId], references: [organizationId, id])
+  locationId     String
+  location       Location @relation(fields: [organizationId, locationId], references: [organizationId, id])
+  role           Role
+  @@unique([userId, locationId, role])
+}
+
+model Session {
+  tokenHash   String @id
+  userId      String
+  user        User @relation(fields: [userId], references: [id])
+  expiresAt   DateTime
+  idleUntil   DateTime
+  @@index([userId])
+}
+
+model Crate {
+  id             String @id @default(uuid())
+  organizationId String
+  code           String
+  token          String @unique @default(uuid())
+  type           String
+  tareKg         Decimal? @db.Decimal(8, 3)
+  locationId     String
+  location       Location @relation(fields: [organizationId, locationId], references: [organizationId, id])
+  custodianId    String
+  custodian      User @relation(fields: [organizationId, custodianId], references: [organizationId, id])
+  createdAt      DateTime @default(now())
+  items          ShipmentItem[]
+  @@unique([organizationId, id])
+  @@unique([organizationId, code])
+  @@index([organizationId, locationId])
+}
+
+model Shipment {
+  id                String @id @default(uuid())
+  organizationId    String
+  reference         String
+  originId          String
+  origin            Location @relation("Origin", fields: [organizationId, originId], references: [organizationId, id])
+  destinationId     String
+  destination       Location @relation("Destination", fields: [organizationId, destinationId], references: [organizationId, id])
+  driverId          String
+  driver            User @relation(fields: [organizationId, driverId], references: [organizationId, id])
+  vehicle           String
+  purpose           String
+  state             ShipmentState @default(DRAFT)
+  version           Int @default(0)
+  createdAt         DateTime @default(now())
+  dispatchedAt      DateTime?
+  pickupAt          DateTime?
+  reconciledAt      DateTime?
+  items             ShipmentItem[]
+  batches           ReceiptBatch[]
+  cases             ExceptionCase[]
+  @@unique([organizationId, id])
+  @@unique([organizationId, reference])
+  @@index([organizationId, originId])
+  @@index([organizationId, destinationId])
+}
+
+model ShipmentItem {
+  organizationId String
+  shipmentId     String
+  crateId        String
+  shipment       Shipment @relation(fields: [organizationId, shipmentId], references: [organizationId, id])
+  crate          Crate @relation(fields: [organizationId, crateId], references: [organizationId, id])
+  active         Boolean @default(false)
+  receivedAt     DateTime?
+  batchId        String?
+  batch          ReceiptBatch? @relation(fields: [organizationId, shipmentId, batchId], references: [organizationId, shipmentId, id])
+  @@id([shipmentId, crateId])
+  @@index([organizationId, crateId])
+}
+
+model ReceiptBatch {
+  id             String @id @default(uuid())
+  organizationId String
+  shipmentId     String
+  shipment       Shipment @relation(fields: [organizationId, shipmentId], references: [organizationId, id])
+  actorId        String
+  createdAt      DateTime @default(now())
+  items          ShipmentItem[]
+  @@unique([organizationId, shipmentId, id])
+}
+
+model ExceptionCase {
+  id             String @id @default(uuid())
+  organizationId String
+  shipmentId     String
+  shipment       Shipment @relation(fields: [organizationId, shipmentId], references: [organizationId, id])
+  crateCode      String?
+  kind           CaseKind
+  note           String
+  actorId        String
+  createdAt      DateTime @default(now())
+  resolvedAt     DateTime?
+  resolution     String?
+  @@index([organizationId, shipmentId, resolvedAt])
+}
+
+model Observation {
+  id             String @id @default(uuid())
+  organizationId String
+  actorId        String
+  locationId     String
+  crateId        String?
+  shipmentId     String?
+  inputDigest    String
+  clientId       String
+  capturedAt     DateTime
+  createdAt      DateTime @default(now())
+  @@unique([organizationId, actorId, clientId])
+  @@index([organizationId, crateId, createdAt])
+}
+
+model Movement {
+  id             String @id @default(uuid())
+  organizationId String
+  crateId        String
+  shipmentId     String?
+  actorId        String
+  action         String
+  fromLocationId String?
+  toLocationId   String
+  fromCustodianId String?
+  toCustodianId   String
+  createdAt      DateTime @default(now())
+  @@index([organizationId, crateId, createdAt])
+}
+
+model Audit {
+  id             String @id @default(uuid())
+  organizationId String
+  actorId        String
+  locationId     String
+  action         String
+  resourceId     String
+  detail         Json
+  createdAt      DateTime @default(now())
+  @@index([organizationId, locationId, createdAt])
+}
+
+model Command {
+  organizationId String
+  actorId        String
+  key            String
+  fingerprint    String
+  response       Json
+  createdAt      DateTime @default(now())
+  @@id([organizationId, actorId, key])
+}
