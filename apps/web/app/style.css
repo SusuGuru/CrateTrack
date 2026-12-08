@@ -66,6 +66,15 @@ button.record:hover{background:#f4f8f3}
 .record-main{display:grid;gap:3px;min-width:0;flex:1;overflow-wrap:anywhere}
 .record-main small{font-size:.82rem;line-height:1.35}
 .record-count,.record-arrow{display:none}
+.shipment-cards{list-style:none;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:12px;margin:0;padding:0}
+.shipment-card{display:grid;align-content:start;gap:8px;min-width:0;padding:12px;border:1px solid #dce6dc;border-radius:10px;background:#f7faf6}
+.shipment-card-heading{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}
+.shipment-card h3{overflow-wrap:anywhere}
+.shipment-card p{color:#385240}
+.shipment-counts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:4px 0 6px}
+.shipment-counts div{padding:7px 4px;text-align:center;border-radius:7px;background:#eaf2e9}
+.shipment-counts dt{font-size:.75rem;color:#385240}
+.shipment-counts dd{margin:0;font-size:1.2rem;font-weight:750;font-variant-numeric:tabular-nums}
 .pill{border-radius:999px;padding:4px 8px;font-size:.77rem;line-height:1.25;font-weight:750;max-width:100%;text-align:center}
 .pill.positive{background:#e4f1e7;color:#175438}
 .pill.neutral{background:#e9eef6;color:#24466e}
@@ -89,6 +98,37 @@ input,select,textarea{display:block;width:100%;min-height:46px;padding:8px 10px;
 .scan-result,.case-box{border:1px solid #dce6dc;background:#f5f8f4;border-radius:8px;padding:11px;margin-bottom:10px}
 .scan-result{display:grid;gap:5px}
 .stack{display:grid;gap:12px;min-width:0}
+.shipment-view-toggle{margin-top:12px}
+.demo-guide{width:min(100%,1200px);margin:0 auto;padding:clamp(14px,3vw,34px);gap:18px}
+.demo-guide a{text-decoration:none}
+.demo-header{display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap;background:#173e2c;color:#fff;border-radius:14px;padding:clamp(14px,3vw,26px)}
+.demo-header .eyebrow{display:flex;align-items:center;gap:8px;color:#d4edc9}
+.demo-header .button.secondary{background:#f3f8f0}
+.demo-welcome{max-width:780px}
+.demo-progress{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));list-style:none;gap:6px;padding:0;margin:0}
+.demo-progress li{display:flex;align-items:center;gap:6px;padding:7px;background:#e7eee6;border-radius:7px;font-size:.76rem;color:#385240}
+.demo-progress li[aria-current=step]{background:#cfe5d5;color:#17472e;font-weight:750}
+.demo-progress span{display:grid;place-items:center;flex:0 0 20px;width:20px;height:20px;border-radius:50%;background:#fff;font-size:.72rem;font-weight:750}
+.demo-columns{display:grid;align-items:start;gap:14px;min-width:0}
+.demo-counts{margin:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,110px),1fr));gap:8px}
+.demo-counts div{padding:9px;border-radius:8px;background:#eaf2e9}
+.demo-counts dt,.demo-shipments dt{font-size:.8rem;color:#385240}
+.demo-counts dd{font-size:1.35rem;font-weight:750;font-variant-numeric:tabular-nums;margin:0}
+.demo-shipments{display:grid;gap:8px;margin:0;overflow-wrap:anywhere}
+.demo-shipments div{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+.demo-shipments dd{margin:0}
+.demo-crates,.demo-roster{margin:0;padding:0;list-style:none;display:grid;gap:6px}
+.demo-crates li,.demo-roster li,.demo-trail summary{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 10px;padding:7px 9px;background:#f5f8f4;border:1px solid #dce6dc;border-radius:7px;overflow-wrap:anywhere}
+.demo-crates li>span{display:grid;gap:1px}
+.demo-label{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.demo-trail summary{font-size:.9rem;cursor:pointer}
+.demo-trail summary::after{content:'+'}
+.demo-trail[open] summary::after{content:'−'}
+.demo-trail ol{padding-left:28px;margin:10px 0;gap:6px}
+.demo-trail li span{display:block;font-size:.8rem;color:#4b5b52}
+.demo-navigation{display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;position:sticky;bottom:0;background:#f3f6f1;padding:8px 0;z-index:1}
+.demo-presentation .demo-header{padding-block:18px}
+@media(min-width:720px){.demo-progress{grid-template-columns:repeat(6,minmax(0,1fr))}.demo-columns{grid-template-columns:minmax(0,2fr) minmax(0,1fr)}}
 .stack .notice{margin-bottom:0}
 .stack p{overflow-wrap:anywhere}
 .actions,.report-summary{justify-content:flex-start}

@@ -7,13 +7,14 @@ import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(join(root, 'package.json'));
-const local = join(root, '.local');
+const guided = process.argv.includes('--guided-demo');
+const local = guided ? join(root, '.local', 'guided-demo') : join(root, '.local');
 const cluster = join(local, 'postgres');
 const pin = join(local, 'database-password');
 const demoAccess = join(local, 'demo-access.txt');
-const postgresPort = process.env.CRATETRACK_PG_PORT || '55432';
-const apiPort = process.env.CRATETRACK_API_PORT || '3001';
-const webPort = process.env.CRATETRACK_WEB_PORT || '3000';
+const postgresPort = guided ? '55433' : process.env.CRATETRACK_PG_PORT || '55432';
+const apiPort = guided ? '3101' : process.env.CRATETRACK_API_PORT || '3001';
+const webPort = guided ? '3100' : process.env.CRATETRACK_WEB_PORT || '3000';
 const win = process.platform === 'win32';
 const existingWindowsBin = ['E:/PostgreSQL/data/bin', 'C:/Program Files/PostgreSQL/18/bin', 'C:/Program Files/PostgreSQL/17/bin']
   .find(path => existsSync(join(path, 'initdb.exe')));
@@ -42,9 +43,14 @@ const env = { ...process.env,
   CRATETRACK_API_PORT: apiPort,
   CRATETRACK_LOCAL_DEMO: '1',
   CRATETRACK_DEMO_PASSWORD: demo,
+  CRATETRACK_GUIDED_DEMO: guided ? '1' : '0',
   PRISMA_HIDE_UPDATE_MESSAGE: '1',
   NEXT_TELEMETRY_DISABLED: '1',
 };
+if (guided) {
+  env.CRATETRACK_ENABLE_STOCK_REVIEW = '0';
+  env.CRATETRACK_SECURE_COOKIE = '0';
+}
 
 function isRunning() {
   return spawnSync(pg('pg_ctl'), ['status', '-D', cluster], { windowsHide: true, stdio: 'ignore' }).status === 0;
@@ -70,10 +76,11 @@ check(process.execPath, [prisma, 'generate', '--schema', schema], { env });
 check(process.execPath, [prisma, 'migrate', 'deploy', '--schema', schema], { env });
 const api = join(root, 'apps', 'api');
 const web = join(root, 'apps', 'web');
-check(process.execPath, [require.resolve('typescript/bin/tsc'), '-p', join(api, 'tsconfig.json')], { env });
-check(process.execPath, [join(api, 'dist', 'seed.js')], { env });
+const apiOutput = guided ? join(local, 'api') : join(api, 'dist');
+check(process.execPath, [require.resolve('typescript/bin/tsc'), '-p', join(api, 'tsconfig.json'), '--outDir', apiOutput], { env });
+check(process.execPath, [join(apiOutput, 'seed.js')], { env });
 if (process.argv.includes('--api-only')) {
-  check(process.execPath, [join(api, 'dist', 'main.js')], { env, cwd: api });
+  check(process.execPath, [join(apiOutput, 'main.js')], { env, cwd: api });
   process.exit(0);
 }
 const next = require.resolve('next/dist/bin/next');
@@ -81,11 +88,11 @@ const dev = process.argv.includes('--dev');
 if (!dev && !process.argv.includes('--skip-build')) check(process.execPath, [next, 'build'], { env, cwd: web });
 
 const children = [
-  spawn(process.execPath, [join(api, 'dist', 'main.js')], { cwd: api, env, stdio: 'inherit', windowsHide: true }),
+  spawn(process.execPath, [join(apiOutput, 'main.js')], { cwd: api, env, stdio: 'inherit', windowsHide: true }),
   spawn(process.execPath, [next, dev ? 'dev' : 'start', '-H', '127.0.0.1', '-p', webPort], { cwd: web, env, stdio: 'inherit', windowsHide: true }),
 ];
-console.log('CrateTrack DEMO ONLY: http://localhost:' + webPort);
-console.log('Fictional account passwords are in .local/demo-access.txt.');
+console.log('CrateTrack DEMO ONLY: http://localhost:' + webPort + (guided ? '/demo' : ''));
+if (!guided) console.log('Fictional account passwords are in .local/demo-access.txt.');
 let stopping = false;
 function stop(code = 0) {
   if (stopping) return;

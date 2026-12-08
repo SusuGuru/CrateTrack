@@ -58,6 +58,12 @@ Gate 1 remains open until the actual roster approver is formally confirmed. Gate
 
 The user explicitly authorized building and testing CrateTrack locally with fictional data. Preserve the approved pilot rules for driver evidence, authenticated origin and destination confirmations and audited driver changes. Where FarmMate policy is still open, use narrow reversible local defaults and record the limitation. This authorization does not permit production deployment, live FarmMate data, operational use or closure of pilot readiness gates. [Implementation status](IMPLEMENTATION_STATUS.md)
 
+## Farmer-custody scope authorized on 2026-12-04
+
+The user authorized a dedicated Field Supervisor role, named farmers without accounts, scan-backed issuance and partial returns, farmer-scoped balances and exceptions, and the reuse of site shipments for both shop transport legs. This extends the local build. Existing pilot approvals and deployment restrictions still apply.
+
+Local defaults keep recorded disputes as evidence without changing custody and hold received filled crates in awaiting review. FarmMate has yet to approve stock inspection rules, reviewer delegation, exception disposition or supervisor reassignment. The optional stock-review switch is for fictional-data validation and is off in the normal local launcher environment.
+
 ## Working assumptions
 
 - Locations, staff assignments and fleet records can be seeded per organization before pilot. Initial cross-tenant reads and writes are out of scope.

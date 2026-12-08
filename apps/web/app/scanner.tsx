@@ -3,7 +3,7 @@
 import { Camera, ScanLine, Square } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 
-export function Scanner({ onScan, unavailable }: { onScan: (value: string) => Promise<void>; unavailable: boolean }) {
+export function Scanner({ onScan, unavailable }: { onScan: (value: string, source: 'camera' | 'manual') => Promise<void>; unavailable: boolean }) {
   const video = useRef<HTMLVideoElement>(null);
   const callback = useRef(onScan);
   const last = useRef<{ value: string; at: number } | null>(null);
@@ -39,7 +39,7 @@ export function Scanner({ onScan, unavailable }: { onScan: (value: string) => Pr
           if (last.current?.value === value && Date.now() - last.current.at < 2200) return;
           last.current = { value, at: Date.now() };
           active.current = true;
-          void callback.current(value).finally(() => { active.current = false; });
+          void callback.current(value, 'camera').finally(() => { active.current = false; });
         });
         stop = () => controls.stop();
         if (cancelled) close();
@@ -57,7 +57,7 @@ export function Scanner({ onScan, unavailable }: { onScan: (value: string) => Pr
     event.preventDefault();
     if (!code.trim() || active.current) return;
     active.current = true;
-    try { await onScan(code.trim()); setCode(''); } finally { active.current = false; }
+    try { await onScan(code.trim(), 'manual'); setCode(''); } finally { active.current = false; }
   }
 
   return <div className="scanner">

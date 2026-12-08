@@ -4,6 +4,8 @@
 
 ## Project and business objective
 
+The authorized local build now extends the site-to-site flow with farmer custody. A scoped Field Supervisor receives an assigned empty-crate shipment, issues to named farmers, accepts partial filled returns and dispatches them back to the shop. Crate identity stays permanent. Filled shop receipts await stock review under the safe local default. See [current implementation](IMPLEMENTATION_STATUS.md) for verification and [resume instructions](RESUME_INSTRUCTIONS.md) for the repeatable walkthrough.
+
 CrateTrack is the proposed crate logistics platform for FarmMate, the confirmed single-company pilot organization. It links a permanent crate identity to dispatch manifests, receipt batches, custody history and discrepancies across locations. It aims to reduce lookup and reconciliation friction and make accountable handovers easier to verify. FarmMate's current process, volumes, losses, staff, costs and expected savings remain unverified. Use the pilot to compare a confirmed baseline with actual operator and inventory outcomes.
 
 ## Product and technology

@@ -9,8 +9,10 @@
     "check": "npm run check --workspaces",
     "build": "npm run build --workspaces",
     "local": "node scripts/local.mjs",
+    "demo": "node scripts/local.mjs --guided-demo",
     "test": "node --test tests/integration.test.mjs",
-    "test:browser": "playwright test"
+    "test:browser": "playwright test",
+    "test:demo": "playwright test --config playwright.demo.config.ts"
   },
   "devDependencies": {
     "@playwright/test": "^1.57.0",

@@ -4,22 +4,42 @@ import type { z } from 'zod';
 import { can, digest, requireSite, roles, type Actor } from './access';
 import { type caseSchema, type draftSchema, type manifestSchema, type registerSchema, type scanSchema } from './contracts';
 import { db } from './db';
+import { eligibleCrate, requireFarmer } from './farmers';
 
 type Tx = Prisma.TransactionClient;
 const siteView = { id: true, name: true, kind: true } as const;
 const personView = { id: true, displayName: true } as const;
-const crateInclude = { location: { select: siteView }, custodian: { select: personView } } satisfies Prisma.CrateInclude;
+const crateInclude = { location: { select: siteView }, custodian: { select: personView },
+  farmer: { select: { id: true, name: true, supervisorId: true } } } satisfies Prisma.CrateInclude;
 const shipmentView = {
-  id: true, reference: true, originId: true, destinationId: true, driverId: true, vehicle: true, purpose: true, state: true,
+  id: true, reference: true, originId: true, destinationId: true, driverId: true, recipientId: true, plannerId: true, vehicle: true, purpose: true, state: true,
   version: true, createdAt: true, dispatchedAt: true, pickupAt: true, reconciledAt: true,
-  origin: { select: siteView }, destination: { select: siteView }, driver: { select: personView },
-  items: { select: { crateId: true, active: true, receivedAt: true, crate: { select: { code: true, type: true } } } },
+  origin: { select: siteView }, destination: { select: siteView }, driver: { select: personView }, recipient: { select: personView },
+  items: { select: { crateId: true, active: true, receivedAt: true, crate: { select: { code: true, type: true, stockState: true } } } },
   cases: { orderBy: { createdAt: 'desc' } }, batches: { orderBy: { createdAt: 'desc' }, include: { _count: { select: { items: true } } } },
 } satisfies Prisma.ShipmentSelect;
 type Shipment = Prisma.ShipmentGetPayload<{ select: typeof shipmentView }>;
 const items = (ids: string[]) => [...new Set(ids)].sort();
 const visibleSites = (actor: Actor) => actor.grants.filter(g => g.role !== 'DRIVER').map(g => g.locationId);
 const driverSites = (actor: Actor) => actor.grants.filter(g => g.role === 'DRIVER').map(g => g.locationId);
+const fieldSites = (actor: Actor) => actor.grants.filter(g => g.role === 'FIELD_SUPERVISOR').map(g => g.locationId);
+const standardSites = (actor: Actor) => actor.grants.filter(g => !['DRIVER', 'FIELD_SUPERVISOR'].includes(g.role)).map(g => g.locationId);
+const shop = (kind: string) => /^(shop|warehouse)$/i.test(kind);
+const stockReviewEnabled = () => process.env.CRATETRACK_ENABLE_STOCK_REVIEW === '1';
+const stockReviewRoles = ['ADMIN', 'OPERATIONS'] as typeof roles.resolve;
+
+function crateScope(actor: Actor): Prisma.CrateWhereInput {
+  const standard = standardSites(actor);
+  const field = fieldSites(actor);
+  return { organizationId: actor.org, OR: [{ locationId: { in: standard } },
+    { locationId: { in: field }, OR: [{ custodianId: actor.id }, { farmer: { supervisorId: actor.id } }] }] };
+}
+
+function crateForRead<T extends { token: string; farmerId: string | null; farmer: { id: string; name: string; supervisorId: string } | null }>(actor: Actor, value: T) {
+  const { token, farmerId, farmer, ...crate } = value;
+  return { ...crate, inFarmerCustody: farmerId !== null,
+    farmer: farmer?.supervisorId === actor.id ? { id: farmer.id, name: farmer.name } : null };
+}
 const versionCheck = (shipment: Shipment, version: number) => {
   if (shipment.version !== version) throw new ConflictException('Shipment changed. Refresh and review before confirming.');
 };
@@ -29,10 +49,13 @@ async function audit(tx: Tx, actor: Actor, site: string, action: string, resourc
 }
 
 function shipmentScope(actor: Actor): Prisma.ShipmentWhereInput {
-  const common = visibleSites(actor);
+  const common = standardSites(actor);
+  const field = fieldSites(actor);
   const driver = driverSites(actor);
   return { organizationId: actor.org, OR: [
     { originId: { in: common } }, { destinationId: { in: common } },
+    { originId: { in: field }, plannerId: actor.id },
+    { destinationId: { in: field }, recipientId: actor.id, state: { not: 'DRAFT' } },
     { driverId: actor.id, state: { notIn: ['DRAFT', 'RECONCILED'] }, OR: [{ originId: { in: driver } }, { destinationId: { in: driver } }] },
   ] };
 }
@@ -56,22 +79,34 @@ export async function overview(actor: Actor) {
       ? db.user.findMany({ where: { organizationId: actor.org, active: true, grants: { some: { role: 'DRIVER', locationId: { in: sites } } } }, select: personView })
       : Promise.resolve([]),
     db.shipment.findMany({ where: shipmentScope(actor), select: shipmentView, orderBy: { createdAt: 'desc' }, take: 50 }),
-    db.crate.findMany({ where: { organizationId: actor.org, locationId: { in: sites } }, include: {
+    db.crate.findMany({ where: crateScope(actor), include: {
       ...crateInclude, items: { where: { active: true }, select: { shipmentId: true } },
     }, orderBy: { code: 'asc' }, take: 500 }),
     db.audit.findMany({ where: { organizationId: actor.org, locationId: { in: actor.grants.filter(g => roles.audit.some(role => role === g.role)).map(g => g.locationId) } },
       orderBy: { createdAt: 'desc' }, take: 100 }),
   ]);
-  return { locations, drivers, shipments: shipments.map(s => shipmentForRead(actor, s)), crates: crates.map(({ token, ...crate }) => crate), audit: recent };
+  const names = await actorNames(actor, recent.map(event => event.actorId));
+  return { locations, drivers, shipments: shipments.map(s => shipmentForRead(actor, s)), crates: crates.map(crate => crateForRead(actor, crate)),
+    audit: recent.map(event => ({ ...event, actorName: names.get(event.actorId) ?? null })), stockReviewEnabled: stockReviewEnabled() };
+}
+
+async function actorNames(actor: Actor, ids: string[]) {
+  const people = await db.user.findMany({ where: { organizationId: actor.org, id: { in: [...new Set(ids)] } }, select: personView });
+  return new Map(people.map(person => [person.id, person.displayName]));
 }
 
 export async function destinations(actor: Actor, origin: string) {
   requireSite(actor, origin, roles.dispatch);
-  return db.location.findMany({ where: { organizationId: actor.org, id: { not: origin } }, select: siteView, orderBy: { name: 'asc' } });
+  const fieldOnly = !can(actor, origin, ['ADMIN', 'OPERATIONS', 'ORIGIN']);
+  const locations = await db.location.findMany({ where: { organizationId: actor.org, id: { not: origin } },
+    select: { ...siteView, grants: { where: { role: 'FIELD_SUPERVISOR', user: { active: true } }, select: { user: { select: personView } } } },
+    orderBy: { name: 'asc' } });
+  return locations.filter(location => !fieldOnly || shop(location.kind))
+    .map(({ grants, ...location }) => ({ ...location, supervisors: grants.map(grant => grant.user) }));
 }
 
 export async function getCrate(actor: Actor, id: string) {
-  const scoped = { organizationId: actor.org, id, locationId: { in: visibleSites(actor) } };
+  const scoped = { ...crateScope(actor), id };
   const crate = await db.crate.findFirst({ where: scoped, include: crateInclude });
   if (!crate) throw new NotFoundException('Crate unavailable');
   const history = await db.movement.findMany({
@@ -82,12 +117,13 @@ export async function getCrate(actor: Actor, id: string) {
     where: { organizationId: actor.org, crateId: id, locationId: { in: visibleSites(actor) } },
     select: { id: true, locationId: true, capturedAt: true, createdAt: true }, orderBy: { createdAt: 'desc' }, take: 100,
   });
-  const { token, ...detail } = crate;
-  return { ...detail, history, observations };
+  const detail = crateForRead(actor, crate);
+  const names = await actorNames(actor, history.map(event => event.actorId));
+  return { ...detail, history: history.map(event => ({ ...event, actorName: names.get(event.actorId) ?? null })), observations };
 }
 
 export async function label(actor: Actor, id: string) {
-  const crate = await db.crate.findFirst({ where: { organizationId: actor.org, id, locationId: { in: visibleSites(actor) } } });
+  const crate = await db.crate.findFirst({ where: { ...crateScope(actor), id } });
   if (!crate) throw new NotFoundException('Crate unavailable');
   requireSite(actor, crate.locationId, roles.register);
   return { code: crate.code, payload: 'ct:v1:' + crate.token };
@@ -134,16 +170,45 @@ export async function draft(tx: Tx, actor: Actor, input: z.infer<typeof draftSch
       grants: { some: { role: 'DRIVER', locationId: input.origin } } }, select: { id: true } }),
   ]);
   if (!target || input.origin === input.destination || !driver) throw new BadRequestException('Choose a different destination and an eligible linked driver');
+  if (!can(actor, input.origin, ['ADMIN', 'OPERATIONS', 'ORIGIN']) &&
+    (input.purpose !== 'RETURN' || !shop(target.kind) || input.recipient)) {
+    throw new BadRequestException('Field supervisors create return shipments to a shop or warehouse');
+  }
+  if (input.recipient && !await eligibleRecipient(tx, actor.org, input.destination, input.recipient)) {
+    throw new BadRequestException('Choose an active field supervisor assigned to the destination');
+  }
   const shipment = await tx.shipment.create({ data: { organizationId: actor.org,
-    reference: input.reference, originId: input.origin, destinationId: input.destination, driverId: input.driver, vehicle: input.vehicle, purpose: input.purpose } });
+    reference: input.reference, originId: input.origin, destinationId: input.destination, driverId: input.driver,
+    plannerId: actor.id, recipientId: input.recipient, vehicle: input.vehicle, purpose: input.purpose } });
   await audit(tx, actor, input.origin, 'SHIPMENT_CREATED', shipment.id, { reference: shipment.reference });
   return { id: shipment.id };
 }
 
+function eligibleRecipient(tx: Tx, org: string, site: string, id: string) {
+  return tx.user.findFirst({ where: { id, organizationId: org, active: true, grants: { some: { role: 'FIELD_SUPERVISOR', locationId: site } } },
+    select: { id: true } });
+}
+
+export function requireReceiptActor(actor: Actor, shipment: Shipment, allowed = roles.receive) {
+  requireSite(actor, shipment.destinationId, allowed);
+  if ((shipment.recipientId && shipment.recipientId !== actor.id) ||
+    (!shipment.recipientId && !can(actor, shipment.destinationId, ['ADMIN', 'OPERATIONS', 'RECEIVER']))) {
+    throw new ForbiddenException('Only the assigned recipient may confirm this shipment');
+  }
+}
+
 async function inOrigin(tx: Tx, actor: Actor, shipment: Shipment, ids: string[]) {
+  const fieldOnly = !can(actor, shipment.originId, ['ADMIN', 'OPERATIONS', 'ORIGIN']);
   const crates = await tx.crate.findMany({ where: { id: { in: ids }, organizationId: actor.org,
-    locationId: shipment.originId, items: { none: { active: true } } } });
+    locationId: shipment.originId, farmerId: null, items: { none: { active: true } },
+    stockState: fieldOnly ? 'FILLED' : { in: ['EMPTY', 'FILLED'] }, ...(fieldOnly ? { custodianId: actor.id } : {}) } });
   if (crates.length !== ids.length) throw new ConflictException('Only available crates at the shipment origin may be assigned');
+  if (shipment.recipientId && crates.some(crate => crate.stockState !== 'EMPTY')) {
+    throw new ConflictException('A field supervisor intake shipment must contain empty crates');
+  }
+  if (crates.some(crate => crate.stockState === 'FILLED') && (!shop(shipment.destination.kind) || shipment.purpose !== 'RETURN')) {
+    throw new ConflictException('Use a return shipment to a shop or warehouse for filled crates');
+  }
   return crates;
 }
 
@@ -178,12 +243,16 @@ export async function dispatch(tx: Tx, actor: Actor, shipment: Shipment, version
   const driver = await tx.user.findFirst({ where: { id: shipment.driverId, organizationId: actor.org, active: true,
     grants: { some: { role: 'DRIVER', locationId: shipment.originId } } }, select: { id: true } });
   if (!driver) throw new ConflictException('Assigned driver is no longer eligible');
+  if (shipment.recipientId && !await eligibleRecipient(tx, actor.org, shipment.destinationId, shipment.recipientId)) {
+    throw new ConflictException('Assigned field supervisor is no longer eligible');
+  }
   await tx.shipment.update({ where: { id: shipment.id }, data: { state: 'DISPATCHED', dispatchedAt: new Date(), version: { increment: 1 } } });
   await tx.shipmentItem.updateMany({ where: { shipmentId: shipment.id }, data: { active: true } });
   await tx.crate.updateMany({ where: { id: { in: ids } }, data: { custodianId: shipment.driverId } });
   await tx.movement.createMany({ data: crates.map(crate => ({
     organizationId: actor.org, crateId: crate.id, shipmentId: shipment.id, actorId: actor.id, action: 'DISPATCHED',
     fromLocationId: crate.locationId, toLocationId: crate.locationId, fromCustodianId: crate.custodianId, toCustodianId: shipment.driverId,
+    stockState: crate.stockState,
   })) });
   await audit(tx, actor, shipment.originId, 'DISPATCH_CONFIRMED', shipment.id, { count: ids.length, driverId: shipment.driverId });
   return { id: shipment.id, count: ids.length };
@@ -216,10 +285,15 @@ export async function receipt(tx: Tx, actor: Actor, shipment: Shipment, input: z
   const now = new Date();
   const batch = await tx.receiptBatch.create({ data: { organizationId: actor.org, shipmentId: shipment.id, actorId: actor.id } });
   await tx.shipmentItem.updateMany({ where: { shipmentId: shipment.id, crateId: { in: ids } }, data: { receivedAt: now, active: false, batchId: batch.id } });
-  await tx.crate.updateMany({ where: { id: { in: ids } }, data: { locationId: shipment.destinationId, custodianId: actor.id } });
+  const receivedStock = (crate: typeof crates[number]) =>
+    crate.stockState === 'FILLED' && shop(shipment.destination.kind) ? 'AWAITING_REVIEW' as const : crate.stockState;
+  for (const crate of crates) await tx.crate.update({ where: { id: crate.id }, data: {
+    locationId: shipment.destinationId, custodianId: actor.id, stockState: receivedStock(crate),
+  } });
   await tx.movement.createMany({ data: crates.map(crate => ({
     organizationId: actor.org, crateId: crate.id, shipmentId: shipment.id, actorId: actor.id, action: 'RECEIVED',
     fromLocationId: crate.locationId, toLocationId: shipment.destinationId, fromCustodianId: crate.custodianId, toCustodianId: actor.id,
+    stockState: receivedStock(crate),
   })) });
   const remaining = active.length - ids.length;
   await tx.shipment.update({ where: { id: shipment.id }, data: { state: remaining ? 'PARTIALLY_RECEIVED' : 'RECEIVED', version: { increment: 1 } } });
@@ -268,6 +342,8 @@ export async function resolveCase(tx: Tx, actor: Actor, shipment: Shipment, case
 
 export async function observe(actor: Actor, input: z.infer<typeof scanSchema>) {
   requireSite(actor, input.site, roles.observe);
+  const farmer = input.farmerId ? await requireFarmer(db, actor, input.farmerId) : undefined;
+  if (farmer && (farmer.siteId !== input.site || !farmer.active)) throw new ForbiddenException('Farmer or location is not available for this scan');
   const shipment = input.shipmentId ? await getShipment(db, actor, input.shipmentId) : undefined;
   if (shipment && ![shipment.originId, shipment.destinationId].includes(input.site)) throw new ForbiddenException('Scan site outside shipment');
   const driverOnly = !can(actor, input.site);
@@ -277,17 +353,36 @@ export async function observe(actor: Actor, input: z.infer<typeof scanSchema>) {
   }
   const text = input.input;
   const lookup = text.startsWith('ct:v1:') ? { token: text.slice(6) } : { code: text.toUpperCase() };
-  const crate = await db.crate.findFirst({ where: { organizationId: actor.org, ...lookup,
-    OR: [{ locationId: input.site, id: driverOnly ? { in: [] } : undefined },
-      { items: { some: { shipmentId: shipment?.id ?? '', crate: { organizationId: actor.org } } } }],
-  }, include: crateInclude });
+  const access: Prisma.CrateWhereInput = farmer && input.farmerAction ? eligibleCrate(actor, farmer, input.farmerAction)
+    : { organizationId: actor.org, OR: [{ AND: [crateScope(actor), { locationId: input.site, id: driverOnly ? { in: [] } : undefined }] },
+      { farmerId: null, items: { some: { shipmentId: shipment?.id ?? '' } } }] };
+  const crate = await db.crate.findFirst({ where: { ...access, ...lookup }, include: crateInclude });
   const key = { organizationId: actor.org, actorId: actor.id, clientId: input.clientId };
-  const signature = digest(JSON.stringify([text, input.site, input.shipmentId ?? null, input.capturedAt]));
+  const context = farmer ? [farmer.id, input.farmerAction] : [];
+  const signature = digest(JSON.stringify([text, input.site, input.shipmentId ?? null, input.capturedAt, ...context]));
   const observation = await db.observation.upsert({ where: { organizationId_actorId_clientId: key }, update: {},
-    create: { ...key, inputDigest: signature, locationId: input.site, crateId: crate?.id, shipmentId: shipment?.id, capturedAt: new Date(input.capturedAt) },
+    create: { ...key, inputDigest: signature, locationId: input.site, crateId: crate?.id, shipmentId: shipment?.id,
+      farmerId: farmer?.id, farmerAction: input.farmerAction, capturedAt: new Date(input.capturedAt) },
   });
   if (observation.inputDigest !== signature) throw new ConflictException('Scan identifier was reused for a different observation');
   return { status: 'ACCEPTED', id: observation.id, crate: crate && observation.crateId === crate.id
-    ? { id: crate.id, code: crate.code, type: crate.type, location: crate.location, custodian: crate.custodian }
+    ? { id: crate.id, code: crate.code, type: crate.type, location: crate.location, custodian: crate.custodian, stockState: crate.stockState }
     : null };
+}
+
+export async function stockApprovalLocation(actor: Actor, id: string) {
+  if (!stockReviewEnabled()) throw new ForbiddenException('Stock approval is disabled until FarmMate confirms its review policy');
+  const crate = await db.crate.findFirst({ where: { ...crateScope(actor), id }, include: { location: { select: siteView } } });
+  if (!crate) throw new NotFoundException('Crate unavailable');
+  requireSite(actor, crate.locationId, stockReviewRoles);
+  return crate.locationId;
+}
+
+export async function approveStock(tx: Tx, actor: Actor, id: string, site: string, note: string) {
+  const crate = await tx.crate.findFirst({ where: { organizationId: actor.org, id, locationId: site, farmerId: null,
+    items: { none: { active: true } }, stockState: 'AWAITING_REVIEW' }, include: { location: { select: siteView } } });
+  if (!crate || !shop(crate.location.kind)) throw new ConflictException('Crate is not awaiting stock review at this shop');
+  await tx.crate.update({ where: { id }, data: { stockState: 'APPROVED' } });
+  await audit(tx, actor, site, 'STOCK_APPROVED', id, { note, stockState: 'APPROVED' });
+  return { id };
 }

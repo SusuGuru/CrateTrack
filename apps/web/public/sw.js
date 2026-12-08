@@ -1,4 +1,4 @@
-const version = 'cratetrack-demo-v1';
+const version = 'cratetrack-demo-v3';
 
 self.addEventListener('install', event => {
   event.waitUntil((async () => {

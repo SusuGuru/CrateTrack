@@ -7,8 +7,10 @@ const origin = process.env.CRATETRACK_ORIGIN || 'http://localhost:3000';
 const password = process.env.CRATETRACK_DEMO_PASSWORD || readFileSync(new URL('../.local/demo-access.txt', import.meta.url), 'utf8').trim();
 const prefix = (process.env.CRATETRACK_TEST_API || origin) + '/api/v1';
 const run = Date.now().toString(36).toUpperCase();
+const accounts = new Map();
 
 async function account(email) {
+  if (accounts.has(email)) return accounts.get(email);
   const login = await fetch(prefix + '/auth/login', { method: 'POST', headers: { origin, 'content-type': 'application/json' },
     body: JSON.stringify({ email, password }) });
   assert.equal(login.status, 200, await login.clone().text());
@@ -16,7 +18,7 @@ async function account(email) {
   const session = await fetch(prefix + '/auth/session', { headers: { cookie } });
   const actor = await session.json();
   assert.ok(actor.csrf);
-  return {
+  const client = {
     actor,
     async request(path, { method = 'GET', body, id = randomUUID(), csrf = actor.csrf, captureActor = actor.id } = {}) {
       const headers = { cookie, origin, 'x-csrf-token': csrf, 'idempotency-key': id, 'x-capture-actor': captureActor };
@@ -25,6 +27,8 @@ async function account(email) {
       return { status: response.status, body: await response.json() };
     },
   };
+  accounts.set(email, client);
+  return client;
 }
 
 async function ok(account, path, options) {
@@ -134,4 +138,126 @@ test('PostgreSQL serializes competing dispatches and rejects stale driver re-ver
   const detail = await ok(admin, '/crates/' + crate.id);
   assert.equal(detail.history.filter(item => item.action === 'DISPATCHED').length, 1);
   assert.equal((await ok(admin, '/overview')).shipments.filter(shipment => shipment.items.some(item => item.crateId === crate.id && item.active)).length, 1);
+});
+
+test('Farmer custody: two farmers, partial returns, affected custodian, scopes, and return to shop', async () => {
+  const shop = await account('warehouse@example.test');
+  const supervisor = await account('supervisor@example.test');
+  const other = await account('supervisor-alt@example.test');
+  const receiver = await account('shop-receiver@example.test');
+  const admin = await account('admin@example.test');
+  const { locations, drivers } = await ok(admin, '/overview');
+  const warehouse = locations.find(site => site.name === 'Cedar Warehouse').id;
+  const field = locations.find(site => site.name === 'Willow Farm').id;
+  const driver = drivers.find(person => person.displayName === 'Demo Driver 001').id;
+  const register = name => ok(supervisor, '/farmers', post({ site: field, name }));
+  const farmerA = await register('Farmer A ' + run);
+  const farmerB = await register('Farmer B ' + run);
+  const a = '/farmers/' + farmerA.id;
+  const b = '/farmers/' + farmerB.id;
+  assert.equal((await other.request(a)).status, 404);
+  assert.equal((await shop.request('/farmers', post({ site: warehouse, name: 'Unauthorized' }))).status, 403);
+  assert.ok(!(await ok(other, '/farmers')).some(farmer => farmer.id === farmerA.id));
+  assert.equal((await supervisor.request('/farmers', post({ site: warehouse, name: 'Out of scope' }))).status, 403);
+
+  const crates = [];
+  for (let i = 0; i <= 11; i++) crates.push(await ok(shop, '/crates', post({ site: warehouse, code: 'FC-' + run + '-' + i,
+    type: 'Fictional crate', tareKg: null })));
+  const shipment = await ok(shop, '/shipments', post({ reference: 'FC-IN-' + run, origin: warehouse, destination: field,
+    recipient: supervisor.actor.id, driver, vehicle: 'VAN-TEST', purpose: 'DISTRIBUTION' }));
+  const base = '/shipments/' + shipment.id;
+  await ok(shop, base + '/manifest', { method: 'PUT', body: { version: 0, crates: crates.slice(0, 10).map(crate => crate.id) } });
+  await ok(shop, base + '/dispatch', post({ version: 1 }));
+  assert.equal((await other.request(base + '/receipts', post({ version: 2, crates: [crates[0].id] }))).status, 404);
+  assert.equal((await receiver.request(base + '/receipts', post({ version: 2, crates: [crates[0].id] }))).status, 403);
+  assert.equal((await ok(supervisor, base + '/receipts', post({ version: 2, crates: crates.slice(0, 10).map(c => c.id) }))).remaining, 0);
+
+  const scan = async (farmer, action, crate) => ok(supervisor, '/observations', post({ clientId: randomUUID(), site: field,
+    farmerId: farmer.id, farmerAction: action, input: crate.code, capturedAt: new Date().toISOString() }));
+  const batch = async (farmer, action, list) => {
+    const results = await Promise.all(list.map(crate => scan(farmer, action, crate)));
+    assert.ok(results.every(item => item.crate));
+    return results.map(item => item.id);
+  };
+  const first = await batch(farmerA, 'ISSUE', crates.slice(0, 6));
+  const duplicate = await scan(farmerA, 'ISSUE', crates[0]);
+  assert.equal((await ok(supervisor, a)).allocations.length, 0);
+  const issue = { ...post({ scans: [first[0], ...first, duplicate.id] }), id: randomUUID() };
+  const issued = await ok(supervisor, a + '/issues', issue);
+  assert.equal(issued.count, 6);
+  assert.deepEqual(await ok(supervisor, a + '/issues', issue), issued);
+  assert.equal((await other.request(a + '/issues', issue)).status, 404);
+  assert.equal((await scan(farmerB, 'ISSUE', crates[0])).crate, null);
+  await ok(supervisor, b + '/issues', post({ scans: await batch(farmerB, 'ISSUE', crates.slice(6, 10)) }));
+  assert.equal((await ok(supervisor, '/crates/' + crates[0].id)).farmer.id, farmerA.id);
+
+  const wrong = await scan(farmerA, 'RETURN', crates[6]);
+  assert.equal(wrong.crate, null);
+  assert.equal((await supervisor.request(a + '/returns', post({ scans: [wrong.id] }))).status, 409);
+  const wrongContext = await scan(farmerB, 'RETURN', crates[6]);
+  assert.equal((await supervisor.request(a + '/returns', post({ scans: [wrongContext.id] }))).status, 409);
+  const offlineEvent = { clientId: randomUUID(), site: field, farmerId: farmerA.id, farmerAction: 'RETURN',
+    input: crates[0].code, capturedAt: new Date().toISOString() };
+  const payload = post({ events: [offlineEvent] });
+  const replay = (await ok(supervisor, '/sync/events', payload)).results[0];
+  assert.equal(replay.status, 'ACCEPTED');
+  assert.equal((await ok(supervisor, '/sync/events', payload)).results[0].id, replay.id);
+  assert.equal((await ok(other, '/sync/events', payload)).results[0].status, 'REJECTED');
+  const returning = { ...post({ scans: [replay.id, ...await batch(farmerA, 'RETURN', crates.slice(1, 4))] }), id: randomUUID() };
+  const returned = await ok(supervisor, a + '/returns', returning);
+  assert.equal(returned.count, 4);
+  assert.deepEqual(await ok(supervisor, a + '/returns', returning), returned);
+  assert.equal((await supervisor.request(a + '/returns', { ...returning, id: randomUUID() })).status, 409);
+  await ok(supervisor, b + '/returns', post({ scans: await batch(farmerB, 'RETURN', crates.slice(6, 8)) }));
+  const roster = await ok(supervisor, '/farmers');
+  assert.deepEqual(roster.filter(row => [farmerA.id, farmerB.id].includes(row.id)).map(row => [row.issued, row.returned, row.outstanding]),
+    [[6, 4, 2], [4, 2, 2]]);
+  const farmerCase = await ok(supervisor, a + '/cases', post({ kind: 'MISSING', crateCode: crates[4].code, evidence: 'Fictional missing crate evidence' }));
+  await ok(supervisor, b + '/cases', post({ kind: 'DISPUTED', crateCode: crates[8].code, evidence: 'Fictional disputed handover evidence' }));
+  assert.ok((await ok(supervisor, a)).cases.some(item => item.id === farmerCase.id));
+  assert.equal((await ok(supervisor, '/crates/' + crates[4].id)).farmer.id, farmerA.id);
+  const send = await ok(supervisor, '/shipments', post({ reference: 'FC-OUT-' + run, origin: field, destination: warehouse,
+    driver, vehicle: 'VAN-TEST', purpose: 'RETURN' }));
+  const sendPath = '/shipments/' + send.id;
+  assert.equal((await supervisor.request(sendPath + '/manifest', { method: 'PUT', body: { version: 0, crates: [crates[4].id] } })).status, 409);
+  const filled = [...crates.slice(0, 4), ...crates.slice(6, 8)];
+  await ok(supervisor, sendPath + '/manifest', { method: 'PUT', body: { version: 0, crates: filled.map(c => c.id) } });
+  await ok(supervisor, sendPath + '/dispatch', post({ version: 1 }));
+  await ok(receiver, sendPath + '/receipts', post({ version: 2, crates: filled.map(c => c.id) }));
+  const atShop = await ok(admin, '/crates/' + crates[0].id);
+  assert.equal(atShop.location.id, warehouse);
+  assert.equal(atShop.stockState, 'AWAITING_REVIEW');
+  assert.equal((await ok(admin, '/crates/' + crates[10].id)).stockState, 'EMPTY');
+  const approval = await admin.request('/crates/' + crates[0].id + '/stock-approval', post({ note: 'Fictional review evidence' }));
+  if (process.env.CRATETRACK_ENABLE_STOCK_REVIEW === '1') {
+    assert.equal(approval.status, 201);
+    assert.equal((await ok(admin, '/crates/' + crates[0].id)).stockState, 'APPROVED');
+    assert.ok((await ok(admin, '/overview')).audit.some(event => event.action === 'STOCK_APPROVED' && event.resourceId === crates[0].id));
+  } else {
+    assert.equal(approval.status, 403);
+    assert.equal((await ok(admin, '/crates/' + crates[0].id)).stockState, 'AWAITING_REVIEW');
+  }
+  const byAction = Object.fromEntries(atShop.history.map(event => [event.action, event]));
+  assert.deepEqual(atShop.history.map(event => event.action).reverse(),
+    ['REGISTERED', 'DISPATCHED', 'RECEIVED', 'FARMER_ISSUED', 'FARMER_RETURNED', 'DISPATCHED', 'RECEIVED']);
+  for (const action of ['FARMER_ISSUED', 'FARMER_RETURNED']) {
+    assert.equal(byAction[action].actorId, supervisor.actor.id);
+    assert.equal(byAction[action].actorName, supervisor.actor.name);
+  }
+  assert.ok(atShop.history.filter(event => event.action === 'RECEIVED').some(event => event.actorId === receiver.actor.id));
+  assert.equal(atShop.history.filter(event => event.action === 'FARMER_RETURNED').length, 1);
+
+  const concurrent = await ok(shop, '/shipments', post({ reference: 'FC-RACE-' + run, origin: warehouse, destination: field,
+    recipient: supervisor.actor.id, driver, vehicle: 'VAN-TEST', purpose: 'DISTRIBUTION' }));
+  const racePath = '/shipments/' + concurrent.id;
+  await ok(shop, racePath + '/manifest', { method: 'PUT', body: { version: 0, crates: [crates[11].id] } });
+  await ok(shop, racePath + '/dispatch', post({ version: 1 }));
+  await ok(supervisor, racePath + '/receipts', post({ version: 2, crates: [crates[11].id] }));
+  const [aEvidence, bEvidence] = await Promise.all([scan(farmerA, 'ISSUE', crates[11]), scan(farmerB, 'ISSUE', crates[11])]);
+  const raced = await Promise.all([
+    supervisor.request(a + '/issues', post({ scans: [aEvidence.id] })),
+    supervisor.request(b + '/issues', post({ scans: [bEvidence.id] })),
+  ]);
+  assert.deepEqual(raced.map(result => result.status).sort(), [201, 409]);
+  assert.equal((await ok(supervisor, '/crates/' + crates[11].id)).history.filter(event => event.action === 'FARMER_ISSUED').length, 1);
 });

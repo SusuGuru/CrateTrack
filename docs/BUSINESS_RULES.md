@@ -32,6 +32,13 @@ Recommended exception lifecycle is open, under review, then resolved. A missing 
 
 Use the dispatch and receiving commands with purpose values `TRANSFER`, `DISTRIBUTION`, or `RETURN`. Choose a permitted destination at any supported hierarchy level. Transfer and distribution follow the same origin and destination validation. Return optionally references the outbound shipment and preserves its original records. Surface purpose and related shipment throughout review, exceptions, and inquiry.
 
+### Farmer custody and filled stock
+
+- A Field Supervisor uses their own account and an explicit location grant. Only the assigned supervisor may register or manage their farm roster and confirm its handovers. A farmer is a custody party without a login. The operating location, farmer and confirming supervisor remain separate data.
+- A shop may designate a receiving supervisor for an empty-crate site shipment. The designated supervisor confirms receipt before those crates can be issued. Issue requires eligible empty crates in the supervisor's custody and accepted scans bound to that actor, farmer, location and action.
+- A return requires accepted scans matching active allocations for the selected farmer. Only the selected eligible subset moves to the supervisor and becomes filled. Unaccepted crates remain allocated to the farmer. Cases record evidence independently of custody, and duplicate labels or command retries create no extra movement.
+- The supervisor uses the site shipment flow for returned filled crates. The shop's confirmed receipt moves those crates to awaiting review. This is visible separately from empty inventory. Stock approval is disabled by default until FarmMate confirms its commercial or inspection policy.
+
 ## Weights, damage and adjustments
 
 Compute net kilograms as gross minus tare. Store the tare used, actor and context at measurement time. Record a new correction linked to the prior measurement if a recorded value needs amendment. A later crate tare edit applies to future measurements. Damage updates condition through an inspection or receipt, and holds prevent dispatch until a permitted release. Corrections to confirmed custody use compensating events and require the current crate version, a reason and permission over affected locations. Corrections involving active assignments must preserve shipment consistency in the same transaction.

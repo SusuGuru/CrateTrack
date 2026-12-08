@@ -9,6 +9,7 @@ const securityHeaders = [
   { key: 'Permissions-Policy', value: 'camera=(self), microphone=(), geolocation=()' },
 ];
 const config: NextConfig = {
+  ...(process.env.CRATETRACK_GUIDED_DEMO === '1' ? { distDir: '.next-demo' } : {}),
   poweredByHeader: false,
   turbopack: { root: path.join(process.cwd(), '../..') },
   rewrites: async () => [{ source: '/api/v1/:path*', destination: 'http://127.0.0.1:' + api + '/api/v1/:path*' }],

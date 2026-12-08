@@ -1,11 +1,11 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, ApiError, localDb, type Actor, type Attempt, type Capture, type Crate, type Overview } from './data';
+import { api, ApiError, localDb, type Actor, type Attempt, type Capture, type Crate, type FarmerContext, type Overview } from './data';
 
-const empty: Overview = { locations: [], drivers: [], crates: [], shipments: [], audit: [] };
-export type ScanResult = { status: string; crate: Pick<Crate, 'id' | 'code' | 'type' | 'location' | 'custodian'> | null };
-type SyncResult = { clientId: string; status: string; message?: string; crate?: { code: string } | null };
+const empty: Overview = { locations: [], drivers: [], crates: [], shipments: [], audit: [], stockReviewEnabled: false };
+export type ScanResult = { id: string; status: string; crate: Pick<Crate, 'id' | 'code' | 'type' | 'location' | 'custodian' | 'stockState'> | null };
+type SyncResult = { clientId: string; id?: string; status: string; message?: string; crate?: { id: string; code: string } | null };
 const errorText = (error: unknown) => error instanceof Error ? error.message : 'Could not complete the action';
 
 export function useWorkspace() {
@@ -44,14 +44,15 @@ export function useWorkspace() {
     try {
       const pending = (await localDb.captures.where('owner').equals(current.id).toArray()).filter(item => item.status === 'PENDING');
       for (let offset = 0; offset < pending.length; offset += 25) {
-        const events = pending.slice(offset, offset + 25).map(({ clientId, site, shipmentId, input, capturedAt }) =>
-          ({ clientId, site, shipmentId, input, capturedAt }));
+        const events = pending.slice(offset, offset + 25).map(({ clientId, site, shipmentId, input, capturedAt, farmerId, farmerAction }) =>
+          ({ clientId, site, shipmentId, input, capturedAt, farmerId, farmerAction }));
         const { results } = await api<{ results: SyncResult[] }>('/sync/events', {
           method: 'POST', body: { events }, csrf: current.csrf, captureActor: current.id,
         });
         for (const result of results) {
           if (result.status === 'ACCEPTED' || result.status === 'REJECTED' || result.status === 'CONFLICT') {
-            await localDb.captures.update(result.clientId, { status: result.status, message: result.message, code: result.crate?.code });
+            await localDb.captures.update(result.clientId, { status: result.status, message: result.message, code: result.crate?.code,
+              observationId: result.id, crateId: result.crate?.id });
           }
         }
       }
@@ -131,10 +132,10 @@ export function useWorkspace() {
     } catch (failure) { setError(errorText(failure)); }
   }
 
-  async function capture(input: string, site: string, shipmentId?: string): Promise<ScanResult | undefined> {
+  async function capture(input: string, site: string, shipmentId?: string, farmer?: FarmerContext): Promise<ScanResult | undefined> {
     if (!actor || !site) return;
     const attempt: Capture = { clientId: crypto.randomUUID(), owner: actor.id, input, site, shipmentId,
-      status: 'PENDING', capturedAt: new Date().toISOString() };
+      ...farmer, status: 'PENDING', capturedAt: new Date().toISOString() };
     setError('');
     try { await localDb.captures.add(attempt); }
     catch (failure) { setError('Could not store the scan on this device. ' + errorText(failure)); return; }
@@ -142,8 +143,8 @@ export function useWorkspace() {
     if (!online || !actor.csrf) { setMessage('Locally captured · pending synchronization.'); return; }
     try {
       const { clientId, capturedAt } = attempt;
-      const result = await api<ScanResult>('/observations', { method: 'POST', csrf: actor.csrf, body: { clientId, site, shipmentId, input, capturedAt } });
-      await localDb.captures.update(clientId, { status: 'ACCEPTED', code: result.crate?.code });
+      const result = await api<ScanResult>('/observations', { method: 'POST', csrf: actor.csrf, body: { clientId, site, shipmentId, input, capturedAt, ...farmer } });
+      await localDb.captures.update(clientId, { status: 'ACCEPTED', code: result.crate?.code, observationId: result.id, crateId: result.crate?.id });
       return result;
     } catch (failure) {
       if (failure instanceof ApiError && failure.status < 500 && failure.status !== 401 && failure.status !== 429) {

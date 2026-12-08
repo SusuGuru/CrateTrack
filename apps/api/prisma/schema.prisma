@@ -13,6 +13,7 @@ enum Role {
   OPERATIONS
   ORIGIN
   RECEIVER
+  FIELD_SUPERVISOR
   DRIVER
   AUDITOR
 }
@@ -33,6 +34,18 @@ enum CaseKind {
   DRIVER_SUBSTITUTION
 }
 
+enum StockState {
+  EMPTY
+  FILLED
+  AWAITING_REVIEW
+  APPROVED
+}
+
+enum FarmerAction {
+  ISSUE
+  RETURN
+}
+
 model Organization {
   id        String     @id @default(uuid())
   name      String
@@ -50,6 +63,7 @@ model Location {
   crates         Crate[]
   outgoing       Shipment[] @relation("Origin")
   incoming       Shipment[] @relation("Destination")
+  farmers        Farmer[]
   @@unique([organizationId, id])
   @@unique([organizationId, name])
 }
@@ -65,7 +79,10 @@ model User {
   grants         Grant[]
   sessions       Session[]
   driven         Shipment[]
+  planned        Shipment[] @relation("ShipmentPlanner")
+  assignedIntake Shipment[] @relation("ShipmentRecipient")
   custody        Crate[]
+  farmers        Farmer[]
   @@unique([organizationId, id])
 }
 
@@ -98,10 +115,14 @@ model Crate {
   tareKg         Decimal? @db.Decimal(8, 3)
   locationId     String
   location       Location @relation(fields: [organizationId, locationId], references: [organizationId, id])
-  custodianId    String
-  custodian      User @relation(fields: [organizationId, custodianId], references: [organizationId, id])
+  custodianId    String?
+  custodian      User? @relation(fields: [organizationId, custodianId], references: [organizationId, id], onDelete: Restrict)
+  farmerId       String?
+  farmer         Farmer? @relation(fields: [organizationId, farmerId], references: [organizationId, id], onDelete: Restrict)
+  stockState     StockState @default(EMPTY)
   createdAt      DateTime @default(now())
   items          ShipmentItem[]
+  allocations    FarmerAllocation[]
   @@unique([organizationId, id])
   @@unique([organizationId, code])
   @@index([organizationId, locationId])
@@ -117,6 +138,10 @@ model Shipment {
   destination       Location @relation("Destination", fields: [organizationId, destinationId], references: [organizationId, id])
   driverId          String
   driver            User @relation(fields: [organizationId, driverId], references: [organizationId, id])
+  plannerId         String?
+  planner           User? @relation("ShipmentPlanner", fields: [organizationId, plannerId], references: [organizationId, id], onDelete: Restrict)
+  recipientId       String?
+  recipient         User? @relation("ShipmentRecipient", fields: [organizationId, recipientId], references: [organizationId, id], onDelete: Restrict)
   vehicle           String
   purpose           String
   state             ShipmentState @default(DRAFT)
@@ -181,6 +206,8 @@ model Observation {
   locationId     String
   crateId        String?
   shipmentId     String?
+  farmerId        String?
+  farmerAction    FarmerAction?
   inputDigest    String
   clientId       String
   capturedAt     DateTime
@@ -199,7 +226,11 @@ model Movement {
   fromLocationId String?
   toLocationId   String
   fromCustodianId String?
-  toCustodianId   String
+  toCustodianId   String?
+  fromFarmerId    String?
+  toFarmerId      String?
+  farmerEventId   String?
+  stockState      StockState?
   createdAt      DateTime @default(now())
   @@index([organizationId, crateId, createdAt])
 }
@@ -224,4 +255,69 @@ model Command {
   response       Json
   createdAt      DateTime @default(now())
   @@id([organizationId, actorId, key])
+}
+
+model Farmer {
+  id             String @id @default(uuid())
+  organizationId String
+  name           String
+  contact        String?
+  siteId         String
+  site           Location @relation(fields: [organizationId, siteId], references: [organizationId, id])
+  supervisorId   String
+  supervisor     User @relation(fields: [organizationId, supervisorId], references: [organizationId, id])
+  active         Boolean @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  custody        Crate[]
+  allocations    FarmerAllocation[]
+  events         FarmerEvent[]
+  cases          FarmerCase[]
+  @@unique([organizationId, id])
+  @@index([organizationId, supervisorId, siteId])
+}
+
+model FarmerEvent {
+  id             String @id @default(uuid())
+  organizationId String
+  farmerId       String
+  farmer         Farmer @relation(fields: [organizationId, farmerId], references: [organizationId, id])
+  supervisorId   String
+  siteId         String
+  action         FarmerAction
+  createdAt      DateTime @default(now())
+  issued         FarmerAllocation[] @relation("FarmerIssued")
+  returned       FarmerAllocation[] @relation("FarmerReturned")
+  @@unique([organizationId, farmerId, id])
+  @@index([organizationId, farmerId, createdAt])
+}
+
+model FarmerAllocation {
+  id             String @id @default(uuid())
+  organizationId String
+  farmerId       String
+  farmer         Farmer @relation(fields: [organizationId, farmerId], references: [organizationId, id])
+  crateId        String
+  crate          Crate @relation(fields: [organizationId, crateId], references: [organizationId, id])
+  issuedEventId  String
+  issuedEvent    FarmerEvent @relation("FarmerIssued", fields: [organizationId, farmerId, issuedEventId], references: [organizationId, farmerId, id])
+  issuedScanId   String @unique
+  returnedEventId String?
+  returnedEvent   FarmerEvent? @relation("FarmerReturned", fields: [organizationId, farmerId, returnedEventId], references: [organizationId, farmerId, id], onDelete: Restrict)
+  returnedScanId  String? @unique
+  @@unique([issuedEventId, crateId])
+  @@index([organizationId, farmerId, returnedEventId])
+}
+
+model FarmerCase {
+  id             String @id @default(uuid())
+  organizationId String
+  farmerId       String
+  farmer         Farmer @relation(fields: [organizationId, farmerId], references: [organizationId, id])
+  actorId        String
+  crateCode      String?
+  kind           CaseKind
+  evidence       String
+  createdAt      DateTime @default(now())
+  @@index([organizationId, farmerId, createdAt])
 }

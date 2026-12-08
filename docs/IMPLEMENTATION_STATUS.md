@@ -1,6 +1,6 @@
 # Implementation status
 
-**Stage: M1 local implementation, with the core workflow verified on fictional data. Feature development is paused for project preservation. Blueprint: APPROVED WITH CONDITIONS. Pilot Gate 1: open. Gate 2: not started. Production deployment, live data and field use are not authorized.**
+**Stage: M1 local implementation with site shipments and farmer custody verified on fictional data. Blueprint: APPROVED WITH CONDITIONS. Pilot Gate 1: open. Gate 2: not started. Production deployment, live data and field use are not authorized.**
 
 ## Repository and environment baseline
 
@@ -63,3 +63,30 @@ The local API passed both HTTP integration scenarios against PostgreSQL, includi
 | Limitations and blockers | Testing used synthetic camera frames. The application uses localhost, flat location grants and online custody confirmation. FarmMate roster authority still needs formal confirmation, and policy-dependent workflows still need approval. No runtime failure was reported by the last passing automated checks. |
 
 The preservation copy is designated `CrateTrack_Backup_2026-12-04.zip` under `C:\Users\SusuGuru\Documents\ChatGPT\CrateTrack Backups`. It preserves source, documentation, tests, assets, migrations, lockfile and environment template. Local generated credentials, database files, dependency trees, caches and builds are excluded. See [resume instructions](RESUME_INSTRUCTIONS.md) for exact commands and the next development task.
+
+## Farmer custody module
+
+The authorized slice adds a dedicated Field Supervisor role, scoped farmers and balances, verified scan evidence for farmer issues and partial returns, append-only handover and exception evidence, and reuse of the two site shipment legs. PostgreSQL migrations `20261204000200_farmer_custody` and `20261204000300_farmer_integrity` applied to the existing local database without resetting it. Strict TypeScript checks and the optimized local build completed. The opened application uses seeded fictional supervisors and farmers.
+
+Inbound field shipments can designate a supervisor. The supervisor issues empty crates in their own custody and records only returned crates against the selected farmer. Filled returns dispatch through the same shipment screens. Received filled crates are held for shop review by default, while empty inventory remains distinguishable. Stock approval policy, supervisor reassignment, and farmer exception closure or write-off decisions remain open. Unknown or wrong-farmer observations never enter a normal confirmation.
+
+Verification on 2026-12-04:
+
+- PostgreSQL integration: **3 passed** with stock approval disabled. The same three scenarios also passed with explicit approval enabled on a separate local API. Coverage includes both existing site tests, 10 empty crates sent to a supervisor, issuance of 6 and 4 crates, partial returns of 4 and 2, two outstanding per farmer, wrong-farmer rejection, scope restrictions, cases, duplicate and concurrent submissions, offline observation replay, and the return to shop. The opt-in test verified a separate approval command and audit event.
+- Chrome: **3 passed**, including both existing scenarios. The new mobile test decodes a generated QR in a synthetic camera stream, excludes duplicates, exercises the two-farmer path, captures offline and synchronizes, recovers a dropped confirmation response without a duplicate return, and verifies the shop inventory and role-scoped confirmer history.
+- Local startup: `npm.cmd run local` built and started the web app and API against the migrated database at `http://localhost:3000`. The default app keeps stock approval disabled. Real Android hardware and physical label printing still need field validation. Open the farmer profile before losing connectivity for scoped capture. Its pending observations survive a reload, while farmer balances and context require reconnecting.
+- The pre-module backup remains unchanged. The external dated `farmer-custody-api-tested` and `farmer-custody-verified` archives preserve the migration, source, tests and documentation. Use the [resume instructions](RESUME_INSTRUCTIONS.md) to restore the verified module archive.
+
+## Field Supervisor shipment layout
+
+The Field Supervisor’s Shipments page shows named incoming shipments first, the supervisor’s own returns to shops and warehouses second, and reconciled shipments in either direction last. Incoming partial and first receipts include a direct action to open the existing scanner. Fully received shipments stay in their directional section until reconciliation. Outgoing return drafts follow dispatched and received returns so unfinished manifests remain accessible. Accounts with additional roles can switch to the standard shipment view. The page uses the existing scoped overview response. No API, custody, or schema rules changed.
+
+Start or rebuild the local demo with `npm.cmd run local` and open `http://localhost:3000`. Use the seeded `supervisor@example.test` account and choose **Shipments**.
+
+Verification on 2026-12-04 passed TypeScript and the optimized local build, all three PostgreSQL integration tests, the three existing Chrome workflow tests, and the new Chrome shipment-layout test. The new test uses the real supervisor login and representative display fixtures to verify section order, status and count presentation, other-supervisor exclusion, and the receipt shortcut at mobile and desktop sizes. The existing Chrome tests exercised real API-backed dispatch, partial receipt, farmer handover, and offline observation recovery using fictional records. Physical device testing remains outstanding. The external `supervisor-shipments-verified` source archive is covered by the [resume instructions](RESUME_INSTRUCTIONS.md).
+
+## Guided presentation demo
+
+`npm.cmd run demo` starts the local presentation at `http://localhost:3100/demo`. The separate PostgreSQL cluster, API, demo credentials, session cookie, and web build allow the normal development stack to keep running. The guide creates scenario-specific fictional records and calls the existing authenticated shipment, observation and farmer custody endpoints. Reset starts a new scenario. Earlier demo records and audit evidence are retained. The guide stores progress in the browser tab and requires the local API to confirm custody. See the [presenter instructions](../README.md#cratetrack-demo-for-presentations).
+
+Verification on 2026-12-04 passed TypeScript, the optimized build, the guided Chrome test and all three PostgreSQL integration tests on the isolated stack. The existing Chrome cases also passed across regression runs. The guided test covered all six stages, partial supervisor receipt, partial farmer returns, final per-crate history, reset into a fresh scenario, and responsive layouts at 320, 390, 768, and 1440 px. It exercised simulated scans, typed entry, and a generated crate QR decoded from a synthetic camera feed. The fixture explicitly requests each frame to avoid intermittent capture in headless Chrome. Physical-device scanning remains unverified. Read-only before-and-after fingerprints of the original database matched for users, crates, shipments, farmers, allocations, and movements. The isolated database retained the completed six-at-warehouse, four-with-farmers run alongside the fresh reset run.

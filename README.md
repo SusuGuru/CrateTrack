@@ -17,9 +17,27 @@ Open `http://localhost:3000` in Chrome. The fictional account `admin@example.tes
 
 For a first walkthrough, open draft `SH-DEMO-100` under **Shipments**. Verify and confirm its six-crate manifest. Then open **Scan receipt**, enter `CT-DEMO-001`, review and confirm. The shipment shows one received and five outstanding. In **Inventory**, select a crate to generate a printable QR label or view its movement history.
 
+For farmer custody, sign in as `supervisor@example.test` using the same local demo password. **Farmers** opens the field dashboard. Use **Register farmer** or open either seeded demo farmer. From the shop account, make an empty-crate shipment to Willow Farm and select **Demo Field Supervisor** as the receiving supervisor. Receive it as that supervisor before issuing crates. Scan and confirm the farmer's return, then prepare **New return to shop** for the filled crates. Use `shop-receiver@example.test` to receive the return at Cedar Warehouse. The inventory separates empty crates from filled crates awaiting shop review.
+
 The launcher generates Prisma Client, applies committed migrations, seeds a draft and sample crates, builds the API and web app and starts both on loopback. Keep it running while using the app. Stop the app with Ctrl+C, and then run `node scripts/local.mjs --stop-db` to stop the isolated cluster. For hot reload, use `npm.cmd run local -- --dev`; verify the offline shell with the built app. For alternate ports, set `CRATETRACK_WEB_PORT`, `CRATETRACK_API_PORT` and `CRATETRACK_PG_PORT` before starting.
 
 The first install needs registry access and Prisma's schema engine. On this Windows machine the package cache was placed on E: for space. To reuse it, append `--cache E:/CrateTrack-NpmCache` to the install command. Keep the actual `node_modules` directory on the workspace drive so Next.js can load its native compiler consistently.
+
+## CrateTrack Demo for presentations
+
+Run this in a separate PowerShell from the project root. The regular development app can remain running.
+
+```powershell
+npm.cmd run demo
+```
+
+Open [CrateTrack Demo](http://localhost:3100/demo) in Chrome and choose **Start demonstration**. The guide creates ten fictional crates and two fictional farmer records. It switches between seeded warehouse, supervisor, receiver and auditor roles inside the demo environment. **Presentation mode** hides the optional QR label controls and keeps the guide and final custody summary available.
+
+Follow **Next step** through warehouse dispatch, supervisor receipt, farmer issues, farmer returns, return dispatch and warehouse receipt. Each step explains which crates to select. **Simulate scan** and **Simulate all remaining scans** record explicitly labelled demo observations. **Use camera or enter code** opens the existing scanner. Warehouse staging includes a **QR label** button to display the real label for a fictional crate. **Review** prepares the selection and **Confirm** commits the authorized handover. Use **Previous step** to review a completed stage without repeating it. Expand each crate on the final summary to see the movements recorded by the API.
+
+Select **Reset demo**, then accept **Start a fresh ten-crate scenario**. The guide creates a new scenario and retains the previous demo records and audit history. Progress stays in the current Chrome tab across reloads. Use one active presentation tab at a time. The demo requires a connection to its local API.
+
+The guided environment binds only to loopback. It uses web port 3100, API port 3101, PostgreSQL port 55433, a separate session cookie and runtime files under `.local/guided-demo`. The standard development database and accounts are separate. To test the guide with installed Chrome, leave the demo running and run `npm.cmd run test:demo` in a second terminal. Stop the guide with Ctrl+C and, if needed, stop its PostgreSQL cluster with `node scripts/local.mjs --guided-demo --stop-db`.
 
 ## Local build scope
 

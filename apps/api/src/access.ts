@@ -3,11 +3,11 @@ import type { Grant, Role } from '@prisma/client';
 import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import type { Request, Response } from 'express';
-import { db } from './db';
+import { db, guidedDemo } from './db';
 
 const derive = promisify(scrypt);
 const secure = process.env.CRATETRACK_SECURE_COOKIE === '1';
-const cookie = secure ? '__Host-cratetrack' : 'cratetrack_local';
+const cookie = guidedDemo ? 'cratetrack_guided_local' : secure ? '__Host-cratetrack' : 'cratetrack_local';
 const cookieOptions = { httpOnly: true, secure, sameSite: 'lax' as const, path: '/' };
 const idleMs = 30 * 60_000;
 export const webOrigin = process.env.CRATETRACK_ORIGIN || 'http://localhost:3000';
@@ -85,11 +85,11 @@ export async function session(req: Request, mutation = false) {
 export type Actor = Awaited<ReturnType<typeof session>>;
 export const roles = {
   register: ['ADMIN', 'OPERATIONS', 'ORIGIN'],
-  dispatch: ['ADMIN', 'OPERATIONS', 'ORIGIN'],
-  receive: ['ADMIN', 'OPERATIONS', 'RECEIVER'],
-  reconcile: ['ADMIN', 'OPERATIONS', 'RECEIVER'],
+  dispatch: ['ADMIN', 'OPERATIONS', 'ORIGIN', 'FIELD_SUPERVISOR'],
+  receive: ['ADMIN', 'OPERATIONS', 'RECEIVER', 'FIELD_SUPERVISOR'],
+  reconcile: ['ADMIN', 'OPERATIONS', 'RECEIVER', 'FIELD_SUPERVISOR'],
   resolve: ['ADMIN', 'OPERATIONS'],
-  observe: ['ADMIN', 'OPERATIONS', 'ORIGIN', 'RECEIVER', 'DRIVER'],
+  observe: ['ADMIN', 'OPERATIONS', 'ORIGIN', 'RECEIVER', 'DRIVER', 'FIELD_SUPERVISOR'],
   audit: ['ADMIN', 'OPERATIONS', 'AUDITOR'],
 } satisfies Record<string, Role[]>;
 

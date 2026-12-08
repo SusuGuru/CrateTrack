@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
+import { installQrCamera } from './camera';
 
 const password = process.env.CRATETRACK_DEMO_PASSWORD || readFileSync('.local/demo-access.txt', 'utf8').trim();
 const suffix = Date.now().toString(36).toUpperCase();
@@ -12,33 +13,7 @@ async function login(page: Page) {
 }
 
 test('Chrome: mobile layout, real generated QR decoded from a synthetic camera stream, and offline queue', async ({ page, context }) => {
-  await context.addInitScript(() => {
-    const media = navigator.mediaDevices;
-    if (!media) return;
-    media.getUserMedia = async () => {
-      const source = sessionStorage.getItem('test-qr');
-      if (!source) throw new Error('Missing QR fixture');
-      const image = new Image();
-      image.src = source;
-      await image.decode();
-      const canvas = document.createElement('canvas');
-      canvas.width = 640; canvas.height = 480;
-      const drawing = canvas.getContext('2d')!;
-      function frame() {
-        drawing.fillStyle = '#fff';
-        drawing.fillRect(0, 0, 640, 480);
-        drawing.imageSmoothingEnabled = false;
-        drawing.drawImage(image, 160, 80, 320, 320);
-      }
-      frame();
-      const stream = canvas.captureStream(10);
-      const timer = window.setInterval(() => {
-        if (stream.getTracks().every(track => track.readyState === 'ended')) clearInterval(timer);
-        else frame();
-      }, 100);
-      return stream;
-    };
-  });
+  await installQrCamera(context);
   await page.setViewportSize({ width: 390, height: 844 });
   await login(page);
   for (const width of [320, 360, 390, 430, 768, 1440]) {

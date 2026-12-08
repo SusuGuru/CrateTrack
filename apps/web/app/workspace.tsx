@@ -1,11 +1,14 @@
 'use client';
 
 import { Activity, Archive, ArrowRight, Boxes, CheckCircle2, CircleAlert, ClipboardList, House, LogOut, MapPin,
-  Plus, Printer, RefreshCw, ScanLine, Search, Shield, Truck, UserRound } from 'lucide-react';
+  Plus, Printer, RefreshCw, ScanLine, Search, Shield, Truck, UserRound, UsersRound } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { allowed, api, receiveRoles, scanRoles, timeText, titleCase, writeRoles, type CrateDetail, type Shipment } from './data';
+import { allowed, api, receiveRoles, registerRoles, scanRoles, timeText, titleCase, writeRoles,
+  type Crate, type CrateDetail, type Destination, type Shipment } from './data';
 import { Scanner } from './scanner';
 import { useWorkspace, type ScanResult } from './use-workspace';
+import { FarmerDesk } from './farmers';
+import { SupervisorShipments } from './supervisor-shipments';
 
 const desktop = [
   ['home', 'Overview', House], ['inventory', 'Inventory', Boxes], ['shipments', 'Shipments', Truck],
@@ -13,7 +16,8 @@ const desktop = [
   ['reports', 'Reports & audit', ClipboardList],
 ] as const;
 const mobile = [desktop[0], desktop[2], desktop[3], desktop[5], ['account', 'Account', UserRound] as const];
-type View = typeof desktop[number][0] | 'account';
+const farmerTab = ['farmers', 'Farmers', UsersRound] as const;
+type View = typeof desktop[number][0] | 'account' | 'farmers';
 type ScanMode = 'lookup' | 'load' | 'receipt' | 'driver';
 type Modal = 'register' | 'draft' | 'shipment' | 'crate' | 'label' | 'exception' | 'confirm' | null;
 type Confirmation = { title: string; detail: string; action: () => Promise<void> };
@@ -38,6 +42,15 @@ function Empty({ children }: { children: ReactNode }) {
   return <p className="empty">{children}</p>;
 }
 
+function crateState(crate: Crate) {
+  if (crate.inFarmerCustody) return 'Empty issued to farmer';
+  if (crate.items.length) return crate.stockState === 'EMPTY' ? 'Empty in transit' : 'Filled in transit';
+  if (crate.stockState === 'AWAITING_REVIEW') return 'Filled awaiting shop review';
+  if (crate.stockState === 'APPROVED') return 'Filled approved for stock';
+  if (crate.stockState === 'FILLED') return 'Filled held at site';
+  return /^(shop|warehouse)$/i.test(crate.location.kind) ? 'Empty available at shop' : 'Empty held at site';
+}
+
 export function Workspace() {
   const work = useWorkspace();
   const { actor, data, online, busy } = work;
@@ -46,10 +59,12 @@ export function Workspace() {
   const [modal, setModal] = useState<Modal>(null);
   const [shipmentId, setShipmentId] = useState('');
   const [shipmentFilter, setShipmentFilter] = useState('ALL');
+  const [showStandardShipments, setShowStandardShipments] = useState(false);
   const [filter, setFilter] = useState('');
   const [email, setEmail] = useState('admin@example.test');
   const [password, setPassword] = useState('');
-  const [destinations, setDestinations] = useState<typeof data.locations>([]);
+  const [destinations, setDestinations] = useState<Destination[]>([]);
+  const [draftDestination, setDraftDestination] = useState('');
   const [detail, setDetail] = useState<CrateDetail | null>(null);
   const [label, setLabel] = useState<{ code: string; image: string } | null>(null);
   const [scanMode, setScanMode] = useState<ScanMode>('lookup');
@@ -64,9 +79,13 @@ export function Workspace() {
   const siteName = (id: string) => data.locations.find(location => location.id === id)?.name ?? 'Other site';
   const shipment = data.shipments.find(item => item.id === shipmentId);
   const writable = Boolean(actor?.csrf && online && !busy);
-  const canRegister = actor && allowed(actor, activeSite, writeRoles);
+  const canRegister = actor && allowed(actor, activeSite, registerRoles);
+  const canDispatch = actor && allowed(actor, activeSite, writeRoles);
+  const fieldOnly = actor && allowed(actor, activeSite, ['FIELD_SUPERVISOR']) && !allowed(actor, activeSite, registerRoles);
+  const hasField = actor?.grants.some(grant => grant.role === 'FIELD_SUPERVISOR');
   const pageNames: Record<View, string> = { home: 'Operations overview', inventory: 'Crate inventory', shipments: 'Shipments',
-    scan: 'Scan crate', exceptions: 'Exceptions', activity: 'Activity & sync', reports: 'Reports & audit', account: 'Account' };
+    scan: 'Scan crate', exceptions: 'Exceptions', activity: 'Activity & sync', reports: 'Reports & audit', account: 'Account',
+    farmers: 'Field supervisor dashboard' };
 
   useEffect(() => {
     function install(event: Event) {
@@ -79,6 +98,7 @@ export function Workspace() {
 
   function navigate(next: View) {
     setModal(null); setView(next); setFilter('');
+    if (next === 'shipments') setShowStandardShipments(false);
     if (next === 'scan') beginScan('lookup');
   }
 
@@ -95,7 +115,10 @@ export function Workspace() {
   }
 
   async function openDraft() {
-    try { setDestinations(await api<typeof data.locations>('/destinations?origin=' + activeSite)); setModal('draft'); }
+    try {
+      const options = await api<Destination[]>('/destinations?origin=' + activeSite);
+      setDestinations(options); setDraftDestination(options[0]?.id ?? ''); setModal('draft');
+    }
     catch (error) { work.setError(error instanceof Error ? error.message : 'Could not load permitted locations'); }
   }
 
@@ -139,8 +162,9 @@ export function Workspace() {
   async function submitDraft(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
+    const recipient = form.get('recipient');
     const result = await work.change('/shipments', { reference: form.get('reference'), origin: activeSite, destination: form.get('destination'),
-      driver: form.get('driver'), vehicle: form.get('vehicle'), purpose: form.get('purpose') }, 'Shipment draft created');
+      driver: form.get('driver'), vehicle: form.get('vehicle'), purpose: form.get('purpose'), recipient: recipient || undefined }, 'Shipment draft created');
     if (result?.id) { setShipmentId(result.id); setModal('shipment'); }
   }
 
@@ -178,6 +202,7 @@ export function Workspace() {
         {work.error && <p className="notice warning" role="alert">{work.error}</p>}
         <button className="button primary" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>
       </form>
+      <a className="button secondary" href="/demo">CrateTrack Demo</a>
     </section>
   </main>;
 
@@ -186,15 +211,19 @@ export function Workspace() {
   const pendingCount = work.queue.filter(item => item.status === 'PENDING').length;
   const close = () => setModal(null);
   const activeShipments = data.shipments.filter(s => s.state === 'DISPATCHED' || s.state === 'PARTIALLY_RECEIVED');
-  const inventory = data.crates.filter(crate => [crate.code, crate.type, crate.location.name].some(text => text.toLowerCase().includes(filter.toLowerCase())));
+  const inventory = data.crates.filter(crate => [crate.code, crate.type, crate.location.name, crateState(crate)].some(text => text.toLowerCase().includes(filter.toLowerCase())));
   const primarySite = scanMode === 'receipt' ? shipment?.destinationId : scanMode === 'load' ? shipment?.originId
     : scanMode === 'driver' && shipment && ![shipment.originId, shipment.destinationId].includes(activeSite) ? shipment.originId : activeSite;
   const cases = data.shipments.flatMap(row => row.cases.map(item => ({ row, item })));
+  const receiveHere = shipment && (shipment.recipientId === actor.id ||
+    (!shipment.recipientId && allowed(actor, shipment.destinationId, ['ADMIN', 'OPERATIONS', 'RECEIVER']))) &&
+    allowed(actor, shipment.destinationId, receiveRoles);
+  const recipientOptions = destinations.find(location => location.id === draftDestination)?.supervisors ?? [];
 
   return <div className="shell">
     <aside className="sidebar">
       <div className="brand"><span className="brand-mark"><Boxes size={22} /></span><div><strong>CrateTrack</strong><small>FarmMate workspace</small></div></div>
-      <nav aria-label="Workspace">{desktop.map(([key, name, Icon]) => <button key={key} aria-current={view === key ? 'page' : undefined} onClick={() => navigate(key)}><Icon size={19} />{name}</button>)}</nav>
+      <nav aria-label="Workspace">{(hasField ? [...desktop, farmerTab] : desktop).map(([key, name, Icon]) => <button key={key} aria-current={view === key ? 'page' : undefined} onClick={() => navigate(key)}><Icon size={19} />{name}</button>)}</nav>
       <button className="sidebar-account" onClick={() => navigate('account')}><UserRound size={19} /><span>{actor.name}<small>Fictional demo account</small></span></button>
     </aside>
     <div className="workspace">
@@ -215,7 +244,8 @@ export function Workspace() {
 
         {view === 'home' && <>
           <section className="hero"><div><p className="eyebrow">Field operations</p><h2>Every crate accounted for.</h2><p>Scan labels, verify handovers, and see what still needs a receipt.</p>
-            <button className="button bright" onClick={() => beginScan('lookup')}><ScanLine size={19} /> Scan crate</button></div>
+            <div className="actions"><button className="button bright" onClick={() => beginScan('lookup')}><ScanLine size={19} /> Scan crate</button>
+              {hasField && <button className="button secondary" onClick={() => navigate('farmers')}>Field supervisor dashboard</button>}</div></div>
             <div className="hero-mark" aria-hidden="true"><ScanLine size={136} strokeWidth={0.8} /><Boxes size={65} strokeWidth={1} /></div>
           </section>
           <div className="metrics">
@@ -236,13 +266,17 @@ export function Workspace() {
           <label className="search"><Search size={18} /><span className="sr-only">Search crates</span><input placeholder="Search by code, type or location" value={filter} onChange={e => setFilter(e.target.value)} /></label>
           <div className="record-list">{inventory.length ? inventory.map(crate => <button className="record" key={crate.id} onClick={() => openCrate(crate.id)}>
             <span className="record-icon"><Boxes size={18} /></span><span className="record-main"><strong>{crate.code}</strong><small>{crate.type} · {crate.location.name}</small></span>
-            <span className="record-count">{crate.custodian.displayName}</span><Pill value={crate.items.length ? 'DISPATCHED' : 'AVAILABLE'} /><ArrowRight className="record-arrow" size={17} />
+            <span className="record-count">{crate.farmer?.name ?? crate.custodian?.displayName}</span>
+            <span className="pill neutral">{crateState(crate)}</span><ArrowRight className="record-arrow" size={17} />
           </button>) : <Empty>No crates match this search.</Empty>}</div>
         </section>}
 
-        {view === 'shipments' && <section className="panel">
+        {view === 'shipments' && hasField && !showStandardShipments && <SupervisorShipments actor={actor} shipments={data.shipments}
+          onOpen={openShipment} onScan={item => beginScan('receipt', item)} onNewReturn={fieldOnly ? openDraft : undefined} canStartReturn={writable} />}
+
+        {view === 'shipments' && (!hasField || showStandardShipments) && <section className="panel">
           <div className="section-head"><div><h2>Shipment records</h2><p>Open a manifest, record a receipt or review a case.</p></div>
-            {canRegister && <button className="button primary" disabled={!writable} onClick={openDraft}><Plus size={18} /> New shipment</button>}</div>
+            {canDispatch && <button className="button primary" disabled={!writable} onClick={openDraft}><Plus size={18} /> {fieldOnly ? 'New return to shop' : 'New shipment'}</button>}</div>
           <label className="filter">Show<select value={shipmentFilter} onChange={event => setShipmentFilter(event.target.value)}>
             <option value="ALL">All shipments</option><option value="ACTIVE">In transit</option><option value="OUTSTANDING">Awaiting receipt</option><option value="DRAFT">Drafts</option>
           </select></label>
@@ -250,13 +284,18 @@ export function Workspace() {
             (shipmentFilter === 'OUTSTANDING' && item.items.some(crate => crate.active)) || item.state === shipmentFilter))}
         </section>}
 
+        {view === 'shipments' && hasField && actor.grants.some(grant => grant.role !== 'FIELD_SUPERVISOR') &&
+          <button className="button secondary shipment-view-toggle" onClick={() => setShowStandardShipments(visible => !visible)}>
+            {showStandardShipments ? 'Show field supervisor shipments' : 'Show shipments for other roles'}
+          </button>}
+
         {view === 'scan' && <section className="panel scan-panel">
           <div className="section-head"><div><h2>{scanMode === 'load' ? 'Build dispatch manifest' : scanMode === 'receipt' ? 'Capture receipt batch' : 'Observe or identify a crate'}</h2>
             <p>{shipment ? shipment.reference + ' · ' + siteName(primarySite ?? '') : 'A scan records an observation. It does not change custody.'}</p></div>
             {shipment && <button className="button secondary" onClick={() => openShipment(shipment)}>Shipment details</button>}</div>
           {!reviewing && <Scanner unavailable={!primarySite || !allowed(actor, primarySite, scanRoles)} onScan={onScan} />}
           {scanNotice && <p className="notice positive" role="status">{scanNotice}</p>}
-          {lastScan && <div className="scan-result"><strong>{lastScan.code}</strong><span>{lastScan.location.name} · {lastScan.custodian.displayName}</span>
+          {lastScan && <div className="scan-result"><strong>{lastScan.code}</strong><span>{lastScan.location.name} · {lastScan.custodian?.displayName ?? 'Farmer custody'}</span>
             {scanMode === 'lookup' && <button className="button secondary" onClick={() => openCrate(lastScan.id)}>View crate history</button>}</div>}
           {shipment && <>
             {scanMode !== 'driver' && <><div className="section-head"><h3>{selected.length} distinct crates selected</h3>
@@ -295,9 +334,12 @@ export function Workspace() {
           <div className="section-head"><div><h2>Activity report</h2><p>Fictional dataset · visible operations and audit events</p></div></div>
           <div className="report-summary"><span>{data.crates.length} visible crates</span><span>{outstanding} outstanding</span><span>{openCases} open exceptions</span></div>
           {data.audit.length ? data.audit.map(event => <div className="record" key={event.id}><span className="record-main">
-            <strong>{titleCase(event.action)}</strong><small>{timeText(event.createdAt)} · {siteName(event.locationId)}</small></span><span className="monospace">{event.resourceId.slice(0, 8)}</span></div>) : <Empty>No audit events visible to this role.</Empty>}
+            <strong>{titleCase(event.action)}</strong><small>{timeText(event.createdAt)} · {siteName(event.locationId)}{event.actorName ? ' · ' + event.actorName : ''}</small></span><span className="monospace">{event.resourceId.slice(0, 8)}</span></div>) : <Empty>No audit events visible to this role.</Empty>}
         </section>}
 
+        {view === 'farmers' && hasField && <FarmerDesk work={work} activeSite={activeSite} onShipments={() => {
+          navigate('shipments'); if (fieldOnly && writable) void openDraft();
+        }} />}
         {view === 'account' && <section className="panel"><div className="section-head"><div><h2>{actor.name}</h2><p>{actor.email} · fictional account</p></div>
           <button className="button secondary" disabled={!online} onClick={work.signOut}><LogOut size={17} /> Sign out</button></div>
           <p>Local development workspace. Do not enter real operational data.</p>
@@ -309,10 +351,10 @@ export function Workspace() {
         </section>}
       </main>
     </div>
-    <nav className="mobile-nav" aria-label="Mobile workspace">{mobile.map(([key, name, Icon]) => <button key={key} onClick={() => navigate(key)}
+    <nav className="mobile-nav" aria-label="Mobile workspace">{(hasField ? [mobile[0], mobile[1], farmerTab, mobile[3], mobile[4]] : mobile).map(([key, name, Icon]) => <button key={key} onClick={() => navigate(key)}
       aria-current={view === key ? 'page' : undefined}><Icon size={20} /><span>{key === 'home' ? 'Home' : key === 'scan' ? 'Scan' : name}</span></button>)}</nav>
 
-    {modal && <Dialog key={modal} title={modal === 'register' ? 'Register crate' : modal === 'draft' ? 'Prepare shipment' : modal === 'shipment' ? shipment?.reference ?? 'Shipment'
+    {modal && <Dialog key={modal} title={modal === 'register' ? 'Register crate' : modal === 'draft' ? (fieldOnly ? 'Prepare return to shop' : 'Prepare shipment') : modal === 'shipment' ? shipment?.reference ?? 'Shipment'
       : modal === 'crate' ? detail?.code ?? 'Crate' : modal === 'label' ? 'Print crate label' : modal === 'exception' ? 'Report exception' : confirmation?.title ?? 'Confirm'} onClose={close}>
       {work.error && <p className="notice warning" role="alert">{work.error}</p>}
       {modal === 'register' && <form className="stack" onSubmit={submitRegistration}>
@@ -324,14 +366,17 @@ export function Workspace() {
       </form>}
       {modal === 'draft' && <form className="stack" onSubmit={submitDraft}>
         <label>Shipment reference<input name="reference" placeholder="SH-LOCAL-101" minLength={3} maxLength={32} required /></label>
-        <label>Destination<select name="destination" required>{destinations.map(location => <option value={location.id} key={location.id}>{location.name}</option>)}</select></label>
+        <label>Destination<select name="destination" value={draftDestination} onChange={event => setDraftDestination(event.target.value)} required>{destinations.map(location => <option value={location.id} key={location.id}>{location.name}</option>)}</select></label>
+        {recipientOptions.length > 0 && <label>Receiving field supervisor<select name="recipient" key={draftDestination} defaultValue="">
+          <option value="">Standard site receipt</option>{recipientOptions.map(person => <option value={person.id} key={person.id}>{person.displayName}</option>)}</select></label>}
         <label>Assigned driver<select name="driver" required>{data.drivers.map(driver => <option value={driver.id} key={driver.id}>{driver.displayName}</option>)}</select></label>
         <label>Vehicle reference<input name="vehicle" defaultValue="DEMO-VAN-01" maxLength={80} required /></label>
-        <label>Purpose<select name="purpose"><option>DISTRIBUTION</option><option>TRANSFER</option><option>RETURN</option></select></label>
+        <label>Purpose<select name="purpose">{!fieldOnly && <><option>DISTRIBUTION</option><option>TRANSFER</option></>}<option>RETURN</option></select></label>
         <button className="button primary" disabled={!writable || !destinations.length || !data.drivers.length}>Save shipment draft</button>
       </form>}
       {modal === 'shipment' && shipment && <div className="stack">
-        <div className="section-head"><div><strong>{shipment.origin.name} to {shipment.destination.name}</strong><p>{shipment.driver.displayName} · {shipment.vehicle}</p></div><Pill value={shipment.state} /></div>
+        <div className="section-head"><div><strong>{shipment.origin.name} to {shipment.destination.name}</strong><p>{shipment.driver.displayName} · {shipment.vehicle}</p>
+          {shipment.recipient && <p>Receiving supervisor: {shipment.recipient.displayName}</p>}</div><Pill value={shipment.state} /></div>
         <div className="report-summary"><span>{shipment.items.length} expected</span><span>{shipment.items.filter(item => item.receivedAt).length} received</span><span>{shipment.items.filter(item => item.active).length} outstanding</span></div>
         <div className="actions">
           {shipment.state === 'DRAFT' && allowed(actor, shipment.originId, writeRoles) && <><button className="button secondary" onClick={() => beginScan('load', shipment)}><ScanLine size={17} /> Scan manifest</button>
@@ -340,12 +385,12 @@ export function Workspace() {
                 const result = await work.change('/shipments/' + shipment.id + '/dispatch', { version: shipment.version }, 'Dispatch confirmed');
                 if (result) setModal('shipment');
               })}>Verify and confirm dispatch</button></>}
-          {activeShipments.includes(shipment) && allowed(actor, shipment.destinationId, receiveRoles) && <button className="button primary" onClick={() => beginScan('receipt', shipment)}><ScanLine size={17} /> Scan receipt</button>}
+          {activeShipments.includes(shipment) && receiveHere && <button className="button primary" onClick={() => beginScan('receipt', shipment)}><ScanLine size={17} /> Scan receipt</button>}
           {activeShipments.includes(shipment) && shipment.driverId === actor.id && !shipment.pickupAt && <button className="button primary" disabled={!writable}
             onClick={() => work.change('/shipments/' + shipment.id + '/pickup', {}, 'Pickup evidence recorded')}>Acknowledge pickup</button>}
           {activeShipments.includes(shipment) && shipment.driverId === actor.id &&
             <button className="button secondary" onClick={() => beginScan('driver', shipment)}><ScanLine size={17} /> Scan assigned crates</button>}
-          {shipment.state === 'RECEIVED' && allowed(actor, shipment.destinationId, receiveRoles) &&
+          {shipment.state === 'RECEIVED' && receiveHere &&
             <button className="button primary" disabled={!writable || shipment.cases.some(item => !item.resolvedAt)}
               onClick={() => confirm('Reconcile shipment', 'All expected receipts are recorded. Close reconciliation.', async () => {
                 const result = await work.change('/shipments/' + shipment.id + '/reconcile', { version: shipment.version }, 'Shipment reconciled');
@@ -363,7 +408,8 @@ export function Workspace() {
             <button className="button secondary" disabled={!writable}>Save driver change</button>
           </form></details>}
         {shipment.pickupAt && <p className="notice positive"><CheckCircle2 size={16} /> Pickup evidence recorded {timeText(shipment.pickupAt)}</p>}
-        <h3>Manifest</h3>{shipment.items.length ? <ul className="manifest">{shipment.items.map(item => <li key={item.crateId}><strong>{item.crate.code}</strong>
+        <h3>Manifest</h3>{shipment.items.length ? <ul className="manifest">{shipment.items.map(item => <li key={item.crateId}>
+          <span><strong>{item.crate.code}</strong> <small>{titleCase(item.crate.stockState)}</small></span>
           <Pill value={item.receivedAt ? 'RECEIVED' : item.active ? 'OUTSTANDING' : 'DRAFT'} /></li>)}</ul> : <Empty>No crates selected.</Empty>}
         {shipment.batches.length > 0 && <><h3>Receipt batches</h3><ul className="manifest">{shipment.batches.map(batch => <li key={batch.id}><span>{timeText(batch.createdAt)}</span><strong>{batch._count.items} received</strong></li>)}</ul></>}
         {shipment.cases.length > 0 && <><h3>Exception cases</h3>{shipment.cases.map(item => <div className="case-box" key={item.id}>
@@ -374,11 +420,18 @@ export function Workspace() {
               <label>Resolution evidence<input name="note" minLength={3} maxLength={1000} required /></label><button className="button secondary" disabled={!writable}>Resolve case</button></form>}
         </div>)}</>}
       </div>}
-      {modal === 'crate' && detail && <div className="stack"><div className="report-summary"><span>{detail.type}</span><span>{detail.location.name}</span><span>{detail.custodian.displayName}</span></div>
+      {modal === 'crate' && detail && <div className="stack"><div className="report-summary"><span>{detail.type}</span><span>{detail.location.name}</span>
+        <span>{detail.farmer?.name ?? detail.custodian?.displayName}</span><span>{titleCase(detail.stockState)}</span></div>
         {detail.tareKg && <p>Tare {detail.tareKg} kg</p>}
-        {allowed(actor, detail.location.id, writeRoles) && <button className="button primary" onClick={() => openLabel(detail.id)}><Printer size={17} /> Generate print label</button>}
+        {allowed(actor, detail.location.id, registerRoles) && <button className="button primary" onClick={() => openLabel(detail.id)}><Printer size={17} /> Generate print label</button>}
+        {detail.stockState === 'AWAITING_REVIEW' && (data.stockReviewEnabled && allowed(actor, detail.location.id, ['ADMIN', 'OPERATIONS'])
+          ? <form className="stack" onSubmit={async event => { event.preventDefault(); const form = new FormData(event.currentTarget);
+            if (await work.change('/crates/' + detail.id + '/stock-approval', { note: form.get('note') }, 'Shop stock approved')) await openCrate(detail.id); }}>
+            <label>Review evidence<input name="note" minLength={3} maxLength={1000} required /></label>
+            <button className="button secondary" disabled={!writable}>Approve for shop stock</button></form>
+          : <p>Filled crate awaiting shop review. It is not approved for stock.</p>)}
         <h3>Movement history</h3>{detail.history.length ? <ul className="manifest">{detail.history.map(event => <li key={event.id}>
-          <strong>{titleCase(event.action)}</strong><span>{timeText(event.createdAt)}</span></li>)}</ul> : <Empty>No visible movements.</Empty>}
+          <strong>{titleCase(event.action)}</strong><span>{timeText(event.createdAt)}{event.actorName ? ' · ' + event.actorName : ''}</span></li>)}</ul> : <Empty>No visible movements.</Empty>}
         <h3>Observations</h3>{detail.observations.length ? <ul className="manifest">{detail.observations.map(event => <li key={event.id}><span>{siteName(event.locationId)}</span><span>{timeText(event.capturedAt)}</span></li>)}</ul> : <Empty>No visible observations.</Empty>}
       </div>}
       {modal === 'label' && label && <div className="stack"><div className="print-label"><img src={label.image} alt={'QR label for ' + label.code} width={240} height={240} /><strong>{label.code}</strong><span>DEMO ONLY</span></div>

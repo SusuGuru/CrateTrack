@@ -6,9 +6,11 @@ import {
 import { NestFactory } from '@nestjs/core';
 import type { Request, Response } from 'express';
 import QRCode from 'qrcode';
-import { db } from './db';
+import { db, guidedDemo } from './db';
 import { checkOrigin, endSession, issueSession, rateLimited, requireSite, roles, session, verifyPassword } from './access';
 import { caseSchema, draftSchema, driverSchema, eventBatchSchema, id, loginSchema, manifestSchema, parse, registerSchema, resolveSchema, scanSchema, versionSchema } from './contracts';
+import { farmerSchema, farmerStatusSchema, farmerConfirmationSchema, farmerCaseSchema } from './contracts';
+import * as farmers from './farmers';
 import * as flow from './logistics';
 
 @Controller()
@@ -16,7 +18,7 @@ class ApiController {
   @Get('health')
   async health() {
     await db.$queryRaw`SELECT 1`;
-    return { status: 'ok', environment: 'DEMO ONLY' };
+    return { status: 'ok', environment: 'DEMO ONLY', ...(guidedDemo ? { guidedDemo: true } : {}) };
   }
 
   @Post('auth/login')
@@ -73,6 +75,68 @@ class ApiController {
     return flow.command(actor, this.key(req), 'register', input, tx => flow.register(tx, actor, input));
   }
 
+  @Post('crates/:id/stock-approval')
+  async stockApproval(@Req() req: Request, @Param('id') resource: string, @Body() body: unknown) {
+    const actor = await session(req, true);
+    const crate = parse(id, resource);
+    const site = await flow.stockApprovalLocation(actor, crate);
+    const input = parse(resolveSchema, body);
+    return flow.command(actor, this.key(req), 'stock-approval:' + crate, { ...input, site },
+      tx => flow.approveStock(tx, actor, crate, site, input.note));
+  }
+
+  @Get('farmers')
+  async farmerList(@Req() req: Request) { return farmers.listFarmers(await session(req)); }
+
+  @Get('farmers/:id')
+  async farmerDetail(@Req() req: Request, @Param('id') resource: string) {
+    return farmers.farmerDetail(await session(req), parse(id, resource));
+  }
+
+  @Post('farmers')
+  async registerFarmer(@Req() req: Request, @Body() body: unknown) {
+    const actor = await session(req, true);
+    const input = parse(farmerSchema, body);
+    requireSite(actor, input.site, ['FIELD_SUPERVISOR']);
+    return flow.command(actor, this.key(req), 'farmer-register', input, tx => farmers.registerFarmer(tx, actor, input));
+  }
+
+  @Put('farmers/:id/status')
+  async farmerStatus(@Req() req: Request, @Param('id') resource: string, @Body() body: unknown) {
+    const actor = await session(req, true);
+    const farmer = await farmers.requireFarmer(db, actor, parse(id, resource));
+    const input = parse(farmerStatusSchema, body);
+    return flow.command(actor, this.key(req), 'farmer-status:' + farmer.id, input,
+      tx => farmers.updateFarmerStatus(tx, actor, farmer.id, input.active));
+  }
+
+  @Post('farmers/:id/issues')
+  issueFarmer(@Req() req: Request, @Param('id') resource: string, @Body() body: unknown) {
+    return this.farmerConfirmation(req, resource, body, 'ISSUE');
+  }
+
+  @Post('farmers/:id/returns')
+  returnFarmer(@Req() req: Request, @Param('id') resource: string, @Body() body: unknown) {
+    return this.farmerConfirmation(req, resource, body, 'RETURN');
+  }
+
+  private async farmerConfirmation(req: Request, resource: string, body: unknown, action: 'ISSUE' | 'RETURN') {
+    const actor = await session(req, true);
+    const farmer = await farmers.requireFarmer(db, actor, parse(id, resource));
+    const input = parse(farmerConfirmationSchema, body);
+    return flow.command(actor, this.key(req), action + ':' + farmer.id, input,
+      tx => farmers.confirmFarmerEvent(tx, actor, farmer.id, action, input.scans));
+  }
+
+  @Post('farmers/:id/cases')
+  async farmerCase(@Req() req: Request, @Param('id') resource: string, @Body() body: unknown) {
+    const actor = await session(req, true);
+    const farmer = await farmers.requireFarmer(db, actor, parse(id, resource));
+    const input = parse(farmerCaseSchema, body);
+    return flow.command(actor, this.key(req), 'farmer-case:' + farmer.id, input,
+      tx => farmers.reportFarmerCase(tx, actor, farmer.id, input));
+  }
+
   @Post('shipments')
   async draft(@Req() req: Request, @Body() body: unknown) {
     const actor = await session(req, true);
@@ -124,7 +188,7 @@ class ApiController {
   async receipt(@Req() req: Request, @Param('id') resource: string, @Body() body: unknown) {
     const actor = await session(req, true);
     const shipment = await flow.getShipment(db, actor, parse(id, resource));
-    requireSite(actor, shipment.destinationId, roles.receive);
+    flow.requireReceiptActor(actor, shipment);
     const input = parse(manifestSchema, body);
     return flow.command(actor, this.key(req), 'receipt:' + shipment.id, input,
       async tx => flow.receipt(tx, actor, await flow.getShipment(tx, actor, shipment.id), input));
@@ -134,7 +198,7 @@ class ApiController {
   async reconcile(@Req() req: Request, @Param('id') resource: string, @Body() body: unknown) {
     const actor = await session(req, true);
     const shipment = await flow.getShipment(db, actor, parse(id, resource));
-    requireSite(actor, shipment.destinationId, roles.reconcile);
+    flow.requireReceiptActor(actor, shipment, roles.reconcile);
     const { version } = parse(versionSchema, body);
     return flow.command(actor, this.key(req), 'reconcile:' + shipment.id, { version },
       async tx => flow.reconcile(tx, actor, await flow.getShipment(tx, actor, shipment.id), version));

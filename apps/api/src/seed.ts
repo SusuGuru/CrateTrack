@@ -18,6 +18,9 @@ async function seed() {
     { email: 'admin@example.test', displayName: 'Demo Administrator', grants: [['ADMIN', warehouse], ['ADMIN', farm], ['ADMIN', other]] },
     { email: 'warehouse@example.test', displayName: 'Demo Warehouse Officer', grants: [['ORIGIN', warehouse]] },
     { email: 'receiver@example.test', displayName: 'Demo Farm Receiver', grants: [['RECEIVER', farm]] },
+    { email: 'supervisor@example.test', displayName: 'Demo Field Supervisor', grants: [['FIELD_SUPERVISOR', farm]] },
+    { email: 'supervisor-alt@example.test', displayName: 'Demo Field Supervisor 002', grants: [['FIELD_SUPERVISOR', farm]] },
+    { email: 'shop-receiver@example.test', displayName: 'Demo Shop Receiver', grants: [['RECEIVER', warehouse]] },
     { email: 'driver@example.test', displayName: 'Demo Driver 001', grants: [['DRIVER', warehouse], ['DRIVER', farm]] },
     { email: 'driver-alt@example.test', displayName: 'Demo Driver 002', grants: [['DRIVER', warehouse], ['DRIVER', farm]] },
     { email: 'auditor@example.test', displayName: 'Demo Auditor', grants: [['AUDITOR', warehouse], ['AUDITOR', farm]] },
@@ -29,6 +32,12 @@ async function seed() {
       await db.grant.upsert({ where: { userId_locationId_role: { userId: user.id, locationId, role } },
         create: { organizationId: org, userId: user.id, locationId, role }, update: {} });
     }
+  }
+  const supervisor = await db.user.findUniqueOrThrow({ where: { email: 'supervisor@example.test' } });
+  for (const [id, name] of [['00000000-0000-4000-8000-000000000021', 'Demo Farmer A'], ['00000000-0000-4000-8000-000000000022', 'Demo Farmer B']]) {
+    await db.farmer.upsert({ where: { id }, update: {}, create: {
+      id, name, organizationId: org, siteId: farm, supervisorId: supervisor.id,
+    } });
   }
   const actor = await db.user.findUniqueOrThrow({ where: { email: 'warehouse@example.test' } });
   const driver = await db.user.findUniqueOrThrow({ where: { email: 'driver@example.test' } });
